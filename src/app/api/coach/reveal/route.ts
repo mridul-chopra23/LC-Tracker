@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   if (!Number.isInteger(num) || num <= 0) {
     return NextResponse.json({ error: "Invalid problem number" }, { status: 400 });
   }
-  const problem = getProblemByNumber(num);
+  const problem = await getProblemByNumber(num);
   if (!problem) {
     return NextResponse.json({ error: "Problem not found" }, { status: 404 });
   }

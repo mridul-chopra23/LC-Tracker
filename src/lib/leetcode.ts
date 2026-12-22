@@ -2,8 +2,10 @@ import type { Difficulty, QuestionBankItem, SyncStatus } from "@/lib/types";
 import {
   backfillAttemptTopicsFromBank,
   finishSyncLog,
+  getLatestSyncLog,
   setMetaSetting,
   startSyncLog,
+  updateSyncProgress,
   upsertProblems,
 } from "@/lib/store";
 
@@ -141,17 +143,17 @@ export async function fetchProblemByNumberFromLeetCode(
 }
 
 // ---------------------------------------------------------------------------
-// Background / Awaitable Full Sync State (module singleton on globalThis)
+// Full Sync. Progress lives in the sync_logs table rather than in memory, because
+// on serverless hosts each request may be served by a different instance.
 // ---------------------------------------------------------------------------
 
-const globalSync = globalThis as unknown as {
-  __lcSyncStatus?: SyncStatus;
-  __lcSyncPromise?: Promise<SyncStatus> | null;
-};
+/** A "running" log older than this was cut off (matches the sync route's maxDuration). */
+const SYNC_TIMEOUT_MS = 300_000;
 
-function getSyncState(): SyncStatus {
-  if (!globalSync.__lcSyncStatus) {
-    globalSync.__lcSyncStatus = {
+export async function getCurrentSyncStatus(): Promise<SyncStatus> {
+  const log = await getLatestSyncLog();
+  if (!log) {
+    return {
       state: "idle",
       fetched: 0,
       total: 0,
@@ -161,98 +163,77 @@ function getSyncState(): SyncStatus {
       error: null,
     };
   }
-  return globalSync.__lcSyncStatus;
+  const interrupted =
+    log.status === "running" &&
+    Date.now() - Date.parse(log.startedAt) > SYNC_TIMEOUT_MS;
+  return {
+    state: interrupted ? "error" : (log.status as SyncStatus["state"]),
+    fetched: log.problemCount,
+    total: log.totalCount,
+    startedAt: log.startedAt,
+    finishedAt: log.finishedAt,
+    backfilledAttempts: log.backfilledAttempts,
+    error: interrupted ? "The last sync was interrupted. Please try again." : log.error,
+  };
 }
 
-export function getCurrentSyncStatus(): SyncStatus {
-  return { ...getSyncState() };
+/** Claims the sync slot. Returns null if a sync is already running. */
+export function beginQuestionBankSync(): Promise<number | null> {
+  const now = Date.now();
+  return startSyncLog(
+    new Date(now).toISOString(),
+    new Date(now - SYNC_TIMEOUT_MS).toISOString()
+  );
 }
 
-export function startFullQuestionBankSync(): Promise<SyncStatus> {
-  if (globalSync.__lcSyncPromise) {
-    return globalSync.__lcSyncPromise;
-  }
+export async function runQuestionBankSync(logId: number): Promise<void> {
+  let totalSaved = 0;
+  try {
+    let skip = 0;
+    let total = Infinity;
 
-  const promise = (async (): Promise<SyncStatus> => {
-    const state = getSyncState();
-    const startedAt = new Date().toISOString();
-    const logId = startSyncLog(startedAt);
+    while (skip < total) {
+      const page = await queryLeetCode({
+        categorySlug: "",
+        limit: BATCH_SIZE,
+        skip,
+        filters: {},
+      });
 
-    state.state = "running";
-    state.fetched = 0;
-    state.total = 0;
-    state.startedAt = startedAt;
-    state.finishedAt = null;
-    state.backfilledAttempts = 0;
-    state.error = null;
+      total = page.total;
+      if (page.questions.length === 0) break;
 
-    let totalSaved = 0;
-    try {
-      let skip = 0;
-      let total = Infinity;
+      const batchTs = new Date().toISOString();
+      const normalized = page.questions
+        .map((q) => normalizeQuestion(q, batchTs))
+        .filter((x): x is QuestionBankItem => x !== null);
 
-      while (skip < total) {
-        const page = await queryLeetCode({
-          categorySlug: "",
-          limit: BATCH_SIZE,
-          skip,
-          filters: {},
-        });
+      totalSaved += await upsertProblems(normalized);
+      await updateSyncProgress(logId, totalSaved, total);
 
-        total = page.total;
-        state.total = total;
-
-        if (page.questions.length === 0) break;
-
-        const batchTs = new Date().toISOString();
-        const normalized = page.questions
-          .map((q) => normalizeQuestion(q, batchTs))
-          .filter((x): x is QuestionBankItem => x !== null);
-
-        totalSaved += upsertProblems(normalized);
-        state.fetched = totalSaved;
-
-        skip += page.questions.length;
-        if (skip < total) {
-          await sleep(PAGE_DELAY_MS);
-        }
+      skip += page.questions.length;
+      if (skip < total) {
+        await sleep(PAGE_DELAY_MS);
       }
-
-      const backfilled = backfillAttemptTopicsFromBank();
-      const finishedAt = new Date().toISOString();
-      setMetaSetting("lastQuestionBankSync", finishedAt);
-
-      state.state = "success";
-      state.finishedAt = finishedAt;
-      state.backfilledAttempts = backfilled;
-
-      finishSyncLog(logId, {
-        finishedAt,
-        status: "success",
-        problemCount: totalSaved,
-        backfilledAttempts: backfilled,
-      });
-    } catch (err) {
-      const finishedAt = new Date().toISOString();
-      const message = err instanceof Error ? err.message : "Sync failed";
-      state.state = "error";
-      state.finishedAt = finishedAt;
-      state.error = message;
-
-      finishSyncLog(logId, {
-        finishedAt,
-        status: "error",
-        problemCount: totalSaved,
-        backfilledAttempts: 0,
-        error: message,
-      });
-    } finally {
-      globalSync.__lcSyncPromise = null;
     }
 
-    return { ...state };
-  })();
-
-  globalSync.__lcSyncPromise = promise;
-  return promise;
+    const backfilled = await backfillAttemptTopicsFromBank();
+    const finishedAt = new Date().toISOString();
+    await setMetaSetting("lastQuestionBankSync", finishedAt);
+    await finishSyncLog(logId, {
+      finishedAt,
+      status: "success",
+      problemCount: totalSaved,
+      backfilledAttempts: backfilled,
+    });
+  } catch (err) {
+    console.error("Question bank sync failed:", err);
+    await finishSyncLog(logId, {
+      finishedAt: new Date().toISOString(),
+      status: "error",
+      problemCount: totalSaved,
+      backfilledAttempts: 0,
+      error: err instanceof Error ? err.message : "Sync failed",
+    });
+  }
 }

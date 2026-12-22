@@ -3,10 +3,11 @@
  * Standalone Question Bank sync script (can be scheduled via cron/launchd).
  * Usage:
  *   npm run sync:lc
+ * Writes to Turso when TURSO_DATABASE_URL is set (e.g. in .env.local), else data/lc-tracker.db.
  */
 import { mkdirSync } from "fs";
 import path from "path";
-import { DatabaseSync } from "node:sqlite";
+import { createClient } from "@libsql/client";
 
 const DATA_DIR = path.join(process.cwd(), "data");
 const DB_PATH = path.join(DATA_DIR, "lc-tracker.db");
@@ -54,10 +55,14 @@ async function fetchPage(skip) {
 }
 
 async function main() {
-  mkdirSync(DATA_DIR, { recursive: true });
-  const db = new DatabaseSync(DB_PATH);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
+  const url = process.env.TURSO_DATABASE_URL?.trim();
+  if (!url) mkdirSync(DATA_DIR, { recursive: true });
+  const db = createClient(
+    url
+      ? { url, authToken: process.env.TURSO_AUTH_TOKEN?.trim() || undefined }
+      : { url: `file:${DB_PATH}` }
+  );
+  await db.executeMultiple(`
     CREATE TABLE IF NOT EXISTS problems (
       frontend_id INTEGER PRIMARY KEY,
       title TEXT NOT NULL,
@@ -85,7 +90,7 @@ async function main() {
     );
   `);
 
-  const upsert = db.prepare(`
+  const upsertSql = `
     INSERT INTO problems (frontend_id, title, title_slug, difficulty, topics, ac_rate, is_paid_only, synced_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(frontend_id) DO UPDATE SET
@@ -96,12 +101,13 @@ async function main() {
       ac_rate = excluded.ac_rate,
       is_paid_only = excluded.is_paid_only,
       synced_at = excluded.synced_at
-  `);
+  `;
 
   const startedAt = new Date().toISOString();
-  const logRes = db
-    .prepare("INSERT INTO sync_logs (started_at, status, problem_count, backfilled_attempts) VALUES (?, 'running', 0, 0)")
-    .run(startedAt);
+  const logRes = await db.execute({
+    sql: "INSERT INTO sync_logs (started_at, status, problem_count, backfilled_attempts) VALUES (?, 'running', 0, 0)",
+    args: [startedAt],
+  });
   const logId = Number(logRes.lastInsertRowid);
 
   let skip = 0;
@@ -115,16 +121,17 @@ async function main() {
       if (!page.questions?.length) break;
 
       const ts = new Date().toISOString();
-      db.exec("BEGIN");
-      try {
-        for (const q of page.questions) {
-          const id = Number.parseInt(String(q.frontendQuestionId), 10);
-          if (!Number.isInteger(id) || id <= 0) continue;
-          if (!["Easy", "Medium", "Hard"].includes(q.difficulty)) continue;
-          const topics = (q.topicTags ?? []).map((t) => t.name.trim()).filter(Boolean);
-          const acRate =
-            typeof q.acRate === "number" ? Math.round(q.acRate * 10) / 10 : null;
-          upsert.run(
+      const statements = [];
+      for (const q of page.questions) {
+        const id = Number.parseInt(String(q.frontendQuestionId), 10);
+        if (!Number.isInteger(id) || id <= 0) continue;
+        if (!["Easy", "Medium", "Hard"].includes(q.difficulty)) continue;
+        const topics = (q.topicTags ?? []).map((t) => t.name.trim()).filter(Boolean);
+        const acRate =
+          typeof q.acRate === "number" ? Math.round(q.acRate * 10) / 10 : null;
+        statements.push({
+          sql: upsertSql,
+          args: [
             id,
             q.title.trim(),
             q.titleSlug.trim(),
@@ -132,15 +139,12 @@ async function main() {
             JSON.stringify(topics),
             acRate,
             q.isPaidOnly ? 1 : 0,
-            ts
-          );
-          saved += 1;
-        }
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
+            ts,
+          ],
+        });
       }
+      await db.batch(statements, "write");
+      saved += statements.length;
 
       skip += page.questions.length;
       process.stdout.write(`\rSynced ${saved} / ${total} problems...`);
@@ -149,56 +153,51 @@ async function main() {
 
     // Backfill attempts table if it already exists
     let backfilled = 0;
-    const hasAttempts = db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='attempts'")
-      .get();
-    if (hasAttempts) {
-      const rows = db
-        .prepare(`
-          SELECT a.id, a.tags, a.slug, p.topics AS bank_topics, p.title_slug AS bank_slug
-          FROM attempts a
-          INNER JOIN problems p ON a.problem_number = p.frontend_id
-        `)
-        .all();
-      const upd = db.prepare("UPDATE attempts SET tags = ?, slug = ?, updated_at = ? WHERE id = ?");
+    const hasAttempts = await db.execute(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='attempts'"
+    );
+    if (hasAttempts.rows.length > 0) {
+      const { rows } = await db.execute(`
+        SELECT a.id, a.tags, a.slug, p.topics AS bank_topics, p.title_slug AS bank_slug
+        FROM attempts a
+        INNER JOIN problems p ON a.problem_number = p.frontend_id
+      `);
       const now = new Date().toISOString();
-      db.exec("BEGIN");
-      try {
-        for (const row of rows) {
-          const existing = JSON.parse(row.tags || "[]");
-          const bank = JSON.parse(row.bank_topics || "[]");
-          const nextTags = existing.length > 0 ? existing : bank;
-          const nextSlug = row.bank_slug || row.slug || null;
-          if (JSON.stringify(existing) !== JSON.stringify(nextTags) || row.slug !== nextSlug) {
-            upd.run(JSON.stringify(nextTags), nextSlug, now, row.id);
-            backfilled += 1;
-          }
+      const updates = [];
+      for (const row of rows) {
+        const existing = JSON.parse(row.tags || "[]");
+        const bank = JSON.parse(row.bank_topics || "[]");
+        const nextTags = existing.length > 0 ? existing : bank;
+        const nextSlug = row.bank_slug || row.slug || null;
+        if (JSON.stringify(existing) !== JSON.stringify(nextTags) || row.slug !== nextSlug) {
+          updates.push({
+            sql: "UPDATE attempts SET tags = ?, slug = ?, updated_at = ? WHERE id = ?",
+            args: [JSON.stringify(nextTags), nextSlug, now, row.id],
+          });
         }
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
       }
+      if (updates.length > 0) await db.batch(updates, "write");
+      backfilled = updates.length;
     }
 
     const finishedAt = new Date().toISOString();
-    db.prepare(`
+    await db.execute({ sql: `
       INSERT INTO settings (key, value) VALUES ('lastQuestionBankSync', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
-    `).run(finishedAt);
-    db.prepare(`
+    `, args: [finishedAt] });
+    await db.execute({ sql: `
       UPDATE sync_logs SET finished_at = ?, status = 'success', problem_count = ?, backfilled_attempts = ?
       WHERE id = ?
-    `).run(finishedAt, saved, backfilled, logId);
+    `, args: [finishedAt, saved, backfilled, logId] });
 
     console.log(`\nDone! Cached ${saved} problems. Backfilled ${backfilled} attempt(s).`);
   } catch (err) {
     const finishedAt = new Date().toISOString();
     const message = err instanceof Error ? err.message : String(err);
-    db.prepare(`
+    await db.execute({ sql: `
       UPDATE sync_logs SET finished_at = ?, status = 'error', problem_count = ?, error = ?
       WHERE id = ?
-    `).run(finishedAt, saved, message, logId);
+    `, args: [finishedAt, saved, message, logId] });
     console.error("\nSync failed:", message);
     process.exit(1);
   }

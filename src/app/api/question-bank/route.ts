@@ -23,18 +23,20 @@ export async function GET(request: Request) {
     const limit = Number(searchParams.get("limit") ?? "40");
     const offset = Number(searchParams.get("offset") ?? "0");
 
-    const { problems, total } = searchProblems({
-      q,
-      difficulty,
-      topic,
-      limit: Number.isFinite(limit) ? limit : 40,
-      offset: Number.isFinite(offset) ? offset : 0,
-    });
-
-    const stats = getQuestionBankStats();
-    const topics = listAllTopics();
-    const syncStatus = getCurrentSyncStatus();
-    const latestLog = getLatestSyncLog();
+    const [{ problems, total }, stats, topics, syncStatus, latestLog] =
+      await Promise.all([
+        searchProblems({
+          q,
+          difficulty,
+          topic,
+          limit: Number.isFinite(limit) ? limit : 40,
+          offset: Number.isFinite(offset) ? offset : 0,
+        }),
+        getQuestionBankStats(),
+        listAllTopics(),
+        getCurrentSyncStatus(),
+        getLatestSyncLog(),
+      ]);
 
     return NextResponse.json({
       problems,

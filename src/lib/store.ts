@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { createSeedData, DEFAULT_SETTINGS } from "@/data/seed";
-import { getDb } from "@/lib/db";
+import type { InValue } from "@libsql/client";
+import { getDb, type Statement } from "@/lib/db";
 import { parseTitleMeta } from "@/lib/duration";
 import type {
   Attempt,
@@ -59,36 +60,46 @@ function rowToProblem(row: Record<string, unknown>): QuestionBankItem {
   };
 }
 
-function getMetaSetting(key: string): string | null {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT value FROM settings WHERE key = ?")
-    .get(key) as { value?: string } | undefined;
+async function getMetaSetting(key: string): Promise<string | null> {
+  const db = await getDb();
+  const row = await db.get("SELECT value FROM settings WHERE key = ?", key) as { value?: string } | undefined;
   return row?.value ?? null;
 }
 
-export function setMetaSetting(key: string, value: string): void {
-  const db = getDb();
-  db.prepare(`
+export async function setMetaSetting(key: string, value: string): Promise<void> {
+  const db = await getDb();
+  await db.run(`
     INSERT INTO settings (key, value) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
-  `).run(key, value);
+  `, key, value);
 }
 
-function getUserSetting(userId: string, key: string): string | null {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT value FROM user_settings WHERE user_id = ? AND key = ?")
-    .get(userId, key) as { value?: string } | undefined;
-  return row?.value ?? null;
-}
+const INSERT_ATTEMPT_SQL = `
+  INSERT INTO attempts (
+    id, user_id, date, duration_seconds, difficulty, title, problem_number,
+    slug, remarks, solved, tags, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`;
 
-function setUserSetting(userId: string, key: string, value: string): void {
-  const db = getDb();
-  db.prepare(`
-    INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?)
-    ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value
-  `).run(userId, key, value);
+function insertAttemptStatement(userId: string, a: Attempt): Statement {
+  return {
+    sql: INSERT_ATTEMPT_SQL,
+    args: [
+      a.id,
+      userId,
+      a.date,
+      a.durationSeconds,
+      a.difficulty,
+      a.title,
+      a.problemNumber,
+      a.slug,
+      a.remarks,
+      a.solved ? 1 : 0,
+      JSON.stringify(a.tags),
+      a.createdAt,
+      a.updatedAt,
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -96,20 +107,22 @@ function setUserSetting(userId: string, key: string, value: string): void {
 // ---------------------------------------------------------------------------
 
 export async function listAttempts(userId: string): Promise<Attempt[]> {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      "SELECT * FROM attempts WHERE user_id = ? ORDER BY date ASC, created_at ASC"
-    )
-    .all(userId);
+  const db = await getDb();
+  const rows = await db.all("SELECT * FROM attempts WHERE user_id = ? ORDER BY date ASC, created_at ASC", userId);
   return rows.map(rowToAttempt);
 }
 
 export async function getSettings(userId: string): Promise<ChartSettings> {
-  const easy = Number(getUserSetting(userId, "easyGoalMins"));
-  const med = Number(getUserSetting(userId, "mediumGoalMins"));
-  const hard = Number(getUserSetting(userId, "hardGoalMins"));
-  const cap = Number(getUserSetting(userId, "yAxisCapMins"));
+  const db = await getDb();
+  const rows = await db.all(
+    "SELECT key, value FROM user_settings WHERE user_id = ?",
+    userId
+  );
+  const saved = new Map(rows.map((r) => [String(r.key), Number(r.value)]));
+  const easy = saved.get("easyGoalMins") ?? 0;
+  const med = saved.get("mediumGoalMins") ?? 0;
+  const hard = saved.get("hardGoalMins") ?? 0;
+  const cap = saved.get("yAxisCapMins") ?? 0;
   return {
     easyGoalMins:
       Number.isFinite(easy) && easy > 0 ? easy : DEFAULT_SETTINGS.easyGoalMins,
@@ -123,9 +136,11 @@ export async function getSettings(userId: string): Promise<ChartSettings> {
 }
 
 export async function readStore(userId: string): Promise<StoreData> {
-  const attempts = await listAttempts(userId);
-  const settings = await getSettings(userId);
-  const stats = getQuestionBankStats();
+  const [attempts, settings, stats] = await Promise.all([
+    listAttempts(userId),
+    getSettings(userId),
+    getQuestionBankStats(),
+  ]);
   return {
     attempts,
     settings,
@@ -141,14 +156,14 @@ export async function createAttempt(
   userId: string,
   input: AttemptInput
 ): Promise<Attempt> {
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
   const parsedMeta = parseTitleMeta(input.title);
   const problemNumber =
     input.problemNumber !== undefined ? input.problemNumber : parsedMeta.problemNumber;
 
   const bankMatch =
-    problemNumber !== null ? getProblemByNumber(problemNumber) : null;
+    problemNumber !== null ? await getProblemByNumber(problemNumber) : null;
 
   const slug = input.slug ?? bankMatch?.titleSlug ?? parsedMeta.slug;
   const tags =
@@ -171,26 +186,8 @@ export async function createAttempt(
     updatedAt: now,
   };
 
-  db.prepare(`
-    INSERT INTO attempts (
-      id, user_id, date, duration_seconds, difficulty, title, problem_number,
-      slug, remarks, solved, tags, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    attempt.id,
-    userId,
-    attempt.date,
-    attempt.durationSeconds,
-    attempt.difficulty,
-    attempt.title,
-    attempt.problemNumber,
-    attempt.slug,
-    attempt.remarks,
-    attempt.solved ? 1 : 0,
-    JSON.stringify(attempt.tags),
-    attempt.createdAt,
-    attempt.updatedAt
-  );
+  const insert = insertAttemptStatement(userId, attempt);
+  await db.run(insert.sql, ...(insert.args ?? []));
 
   return attempt;
 }
@@ -200,10 +197,8 @@ export async function updateAttempt(
   id: string,
   patch: Partial<AttemptInput>
 ): Promise<Attempt | null> {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT * FROM attempts WHERE id = ? AND user_id = ?")
-    .get(id, userId);
+  const db = await getDb();
+  const row = await db.get("SELECT * FROM attempts WHERE id = ? AND user_id = ?", id, userId);
   if (!row) return null;
 
   const existing = rowToAttempt(row);
@@ -217,7 +212,7 @@ export async function updateAttempt(
       : existing.problemNumber;
 
   const bankMatch =
-    nextProblemNumber !== null ? getProblemByNumber(nextProblemNumber) : null;
+    nextProblemNumber !== null ? await getProblemByNumber(nextProblemNumber) : null;
 
   const nextSlug =
     patch.slug !== undefined
@@ -250,7 +245,7 @@ export async function updateAttempt(
     updatedAt: new Date().toISOString(),
   };
 
-  db.prepare(`
+  await db.run(`
     UPDATE attempts SET
       date = ?,
       duration_seconds = ?,
@@ -263,8 +258,7 @@ export async function updateAttempt(
       tags = ?,
       updated_at = ?
     WHERE id = ? AND user_id = ?
-  `).run(
-    updated.date,
+  `, updated.date,
     updated.durationSeconds,
     updated.difficulty,
     updated.title,
@@ -275,18 +269,15 @@ export async function updateAttempt(
     JSON.stringify(updated.tags),
     updated.updatedAt,
     id,
-    userId
-  );
+    userId);
 
   return updated;
 }
 
 export async function deleteAttempt(userId: string, id: string): Promise<boolean> {
-  const db = getDb();
-  const res = db
-    .prepare("DELETE FROM attempts WHERE id = ? AND user_id = ?")
-    .run(id, userId);
-  return res.changes > 0;
+  const db = await getDb();
+  const res = await db.run("DELETE FROM attempts WHERE id = ? AND user_id = ?", id, userId);
+  return res.rowsAffected > 0;
 }
 
 export async function updateSettings(
@@ -313,10 +304,16 @@ export async function updateSettings(
         : current.yAxisCapMins,
   };
 
-  setUserSetting(userId, "easyGoalMins", String(next.easyGoalMins));
-  setUserSetting(userId, "mediumGoalMins", String(next.mediumGoalMins));
-  setUserSetting(userId, "hardGoalMins", String(next.hardGoalMins));
-  setUserSetting(userId, "yAxisCapMins", String(next.yAxisCapMins));
+  const db = await getDb();
+  await db.batch(
+    Object.entries(next).map(([key, value]) => ({
+      sql: `
+        INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?)
+        ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value
+      `,
+      args: [userId, key, String(value)],
+    }))
+  );
   return next;
 }
 
@@ -325,133 +322,111 @@ export async function replaceAttempts(
   inputs: AttemptInput[],
   mode: "replace" | "append" = "append"
 ): Promise<Attempt[]> {
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
 
-  db.exec("BEGIN");
-  try {
-    if (mode === "replace") {
-      db.prepare("DELETE FROM attempts WHERE user_id = ?").run(userId);
-    }
+  const rows = inputs.map((input) => {
+    const parsedMeta = parseTitleMeta(input.title);
+    const problemNumber =
+      input.problemNumber !== undefined ? input.problemNumber : parsedMeta.problemNumber;
+    return { input, parsedMeta, problemNumber };
+  });
+  const bank = await getProblemsByNumbers(rows.map((r) => r.problemNumber));
 
-    const insert = db.prepare(`
-      INSERT INTO attempts (
-        id, user_id, date, duration_seconds, difficulty, title, problem_number,
-        slug, remarks, solved, tags, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    inputs.forEach((input, idx) => {
-      const parsedMeta = parseTitleMeta(input.title);
-      const problemNumber =
-        input.problemNumber !== undefined ? input.problemNumber : parsedMeta.problemNumber;
-      const bankMatch =
-        problemNumber !== null ? getProblemByNumber(problemNumber) : null;
-      const tags =
-        input.tags && input.tags.length > 0 ? input.tags : bankMatch?.topics ?? [];
-      insert.run(
-        crypto.randomUUID(),
-        userId,
-        input.date,
-        Math.max(0, Math.round(input.durationSeconds)),
-        input.difficulty,
-        input.title.trim(),
-        problemNumber,
-        input.slug ?? bankMatch?.titleSlug ?? parsedMeta.slug,
-        (input.remarks ?? "").trim(),
-        input.solved ? 1 : 0,
-        JSON.stringify(tags),
-        `${input.date}T12:${String(idx % 60).padStart(2, "0")}:00.000Z`,
-        now
-      );
-    });
-
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
+  const statements: Statement[] = [];
+  if (mode === "replace") {
+    statements.push({ sql: "DELETE FROM attempts WHERE user_id = ?", args: [userId] });
   }
+  rows.forEach(({ input, parsedMeta, problemNumber }, idx) => {
+    const bankMatch = problemNumber !== null ? bank.get(problemNumber) : undefined;
+    statements.push(
+      insertAttemptStatement(userId, {
+        id: crypto.randomUUID(),
+        date: input.date,
+        durationSeconds: Math.max(0, Math.round(input.durationSeconds)),
+        difficulty: input.difficulty,
+        title: input.title.trim(),
+        problemNumber,
+        slug: input.slug ?? bankMatch?.titleSlug ?? parsedMeta.slug,
+        remarks: (input.remarks ?? "").trim(),
+        solved: Boolean(input.solved),
+        tags: input.tags && input.tags.length > 0 ? input.tags : bankMatch?.topics ?? [],
+        createdAt: `${input.date}T12:${String(idx % 60).padStart(2, "0")}:00.000Z`,
+        updatedAt: now,
+      })
+    );
+  });
+  await db.batch(statements);
 
   return listAttempts(userId);
 }
 
 export async function resetToSeed(userId: string): Promise<StoreData> {
   const seed = createSeedData();
-  const db = getDb();
+  const db = await getDb();
+  const bank = await getProblemsByNumbers(seed.attempts.map((a) => a.problemNumber));
 
-  db.exec("BEGIN");
-  try {
-    db.prepare("DELETE FROM attempts WHERE user_id = ?").run(userId);
-    const insert = db.prepare(`
-      INSERT INTO attempts (
-        id, user_id, date, duration_seconds, difficulty, title, problem_number,
-        slug, remarks, solved, tags, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const a of seed.attempts) {
-      const bankMatch =
-        a.problemNumber !== null ? getProblemByNumber(a.problemNumber) : null;
-      // Namespace ID per user so multiple users can independently load sample data
-      insert.run(
-        crypto.randomUUID(),
-        userId,
-        a.date,
-        a.durationSeconds,
-        a.difficulty,
-        a.title,
-        a.problemNumber,
-        bankMatch?.titleSlug ?? a.slug,
-        a.remarks,
-        a.solved ? 1 : 0,
-        JSON.stringify(bankMatch?.topics ?? []),
-        a.createdAt,
-        a.updatedAt
-      );
-    }
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+  await db.batch([
+    { sql: "DELETE FROM attempts WHERE user_id = ?", args: [userId] },
+    ...seed.attempts.map((a) => {
+      const bankMatch = a.problemNumber !== null ? bank.get(a.problemNumber) : undefined;
+      return insertAttemptStatement(userId, {
+        ...a,
+        // Fresh ID per user so multiple users can independently load sample data
+        id: crypto.randomUUID(),
+        slug: bankMatch?.titleSlug ?? a.slug,
+        tags: bankMatch?.topics ?? [],
+      });
+    }),
+  ]);
 
   await updateSettings(userId, seed.settings);
   return readStore(userId);
 }
 
 // ---------------------------------------------------------------------------
-// Question Bank (SQLite)
+// Question Bank (SQLite / Turso)
 // ---------------------------------------------------------------------------
 
-export function getProblemByNumber(frontendId: number): QuestionBankItem | null {
+export async function getProblemByNumber(frontendId: number): Promise<QuestionBankItem | null> {
   if (!Number.isInteger(frontendId) || frontendId <= 0) return null;
-  const db = getDb();
-  const row = db
-    .prepare("SELECT * FROM problems WHERE frontend_id = ?")
-    .get(frontendId);
+  const db = await getDb();
+  const row = await db.get("SELECT * FROM problems WHERE frontend_id = ?", frontendId);
   return row ? rowToProblem(row) : null;
 }
 
-export function upsertProblems(items: QuestionBankItem[]): number {
-  if (items.length === 0) return 0;
-  const db = getDb();
-  const stmt = db.prepare(`
-    INSERT INTO problems (
-      frontend_id, title, title_slug, difficulty, topics, ac_rate, is_paid_only, synced_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(frontend_id) DO UPDATE SET
-      title = excluded.title,
-      title_slug = excluded.title_slug,
-      difficulty = excluded.difficulty,
-      topics = excluded.topics,
-      ac_rate = excluded.ac_rate,
-      is_paid_only = excluded.is_paid_only,
-      synced_at = excluded.synced_at
-  `);
+async function getProblemsByNumbers(
+  numbers: (number | null)[]
+): Promise<Map<number, QuestionBankItem>> {
+  const ids = [...new Set(numbers.filter((n): n is number => n !== null))];
+  if (ids.length === 0) return new Map();
+  const db = await getDb();
+  const rows = await db.all(
+    "SELECT * FROM problems WHERE frontend_id IN (SELECT value FROM json_each(?))",
+    JSON.stringify(ids)
+  );
+  return new Map(rows.map((r) => [Number(r.frontend_id), rowToProblem(r)]));
+}
 
-  db.exec("BEGIN");
-  try {
-    for (const p of items) {
-      stmt.run(
+export async function upsertProblems(items: QuestionBankItem[]): Promise<number> {
+  if (items.length === 0) return 0;
+  const db = await getDb();
+  await db.batch(
+    items.map((p) => ({
+      sql: `
+        INSERT INTO problems (
+          frontend_id, title, title_slug, difficulty, topics, ac_rate, is_paid_only, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(frontend_id) DO UPDATE SET
+          title = excluded.title,
+          title_slug = excluded.title_slug,
+          difficulty = excluded.difficulty,
+          topics = excluded.topics,
+          ac_rate = excluded.ac_rate,
+          is_paid_only = excluded.is_paid_only,
+          synced_at = excluded.synced_at
+      `,
+      args: [
         p.frontendId,
         p.title,
         p.titleSlug,
@@ -459,27 +434,23 @@ export function upsertProblems(items: QuestionBankItem[]): number {
         JSON.stringify(p.topics),
         p.acRate,
         p.isPaidOnly ? 1 : 0,
-        p.syncedAt
-      );
-    }
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+        p.syncedAt,
+      ],
+    }))
+  );
   return items.length;
 }
 
-export function searchProblems(params: {
+export async function searchProblems(params: {
   q?: string;
   difficulty?: string;
   topic?: string;
   limit?: number;
   offset?: number;
-}): { problems: QuestionBankItem[]; total: number } {
-  const db = getDb();
+}): Promise<{ problems: QuestionBankItem[]; total: number }> {
+  const db = await getDb();
   const where: string[] = [];
-  const args: unknown[] = [];
+  const args: InValue[] = [];
 
   const q = params.q?.trim();
   if (q) {
@@ -504,15 +475,13 @@ export function searchProblems(params: {
   }
 
   const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
-  const countRow = db
-    .prepare(`SELECT COUNT(*) AS count FROM problems ${clause}`)
-    .get(...args) as { count: number } | undefined;
+  const countRow = await db.get(`SELECT COUNT(*) AS count FROM problems ${clause}`, ...args) as { count: number } | undefined;
 
   const limit = Math.min(200, Math.max(1, params.limit ?? 50));
   const offset = Math.max(0, params.offset ?? 0);
 
   let orderBy = "ORDER BY frontend_id ASC";
-  const orderArgs: unknown[] = [];
+  const orderArgs: InValue[] = [];
   if (q && !/^\d+$/.test(q)) {
     const lower = q.toLowerCase();
     orderBy = `ORDER BY
@@ -526,11 +495,7 @@ export function searchProblems(params: {
     orderArgs.push(lower, `${lower}%`, `%${lower}%`);
   }
 
-  const rows = db
-    .prepare(
-      `SELECT * FROM problems ${clause} ${orderBy} LIMIT ? OFFSET ?`
-    )
-    .all(...args, ...orderArgs, limit, offset);
+  const rows = await db.all(`SELECT * FROM problems ${clause} ${orderBy} LIMIT ? OFFSET ?`, ...args, ...orderArgs, limit, offset);
 
   return {
     problems: rows.map(rowToProblem),
@@ -538,22 +503,18 @@ export function searchProblems(params: {
   };
 }
 
-export function listAllTopics(): string[] {
-  const db = getDb();
-  const rows = db.prepare("SELECT topics FROM problems").all();
-  const set = new Set<string>();
-  for (const row of rows) {
-    for (const topic of parseJsonArray(row.topics)) {
-      set.add(topic);
-    }
-  }
-  return Array.from(set).sort((a, b) => a.localeCompare(b));
+export async function listAllTopics(): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.all("SELECT DISTINCT j.value AS topic FROM problems, json_each(problems.topics) j");
+  return rows
+    .map((r) => String(r.topic))
+    .filter((t) => t.trim().length > 0)
+    .sort((a, b) => a.localeCompare(b));
 }
 
-export function getQuestionBankStats(): QuestionBankStats {
-  const db = getDb();
-  const row = db
-    .prepare(`
+export async function getQuestionBankStats(): Promise<QuestionBankStats> {
+  const db = await getDb();
+  const row = await db.get(`
       SELECT
         COUNT(*) AS total,
         SUM(CASE WHEN difficulty = 'Easy' THEN 1 ELSE 0 END) AS easy_count,
@@ -561,11 +522,12 @@ export function getQuestionBankStats(): QuestionBankStats {
         SUM(CASE WHEN difficulty = 'Hard' THEN 1 ELSE 0 END) AS hard_count,
         MAX(synced_at) AS max_synced_at
       FROM problems
-    `)
-    .get() as Record<string, unknown> | undefined;
+    `) as Record<string, unknown> | undefined;
 
-  const topics = listAllTopics();
-  const lastSyncMeta = getMetaSetting("lastQuestionBankSync");
+  const [topics, lastSyncMeta] = await Promise.all([
+    listAllTopics(),
+    getMetaSetting("lastQuestionBankSync"),
+  ]);
 
   return {
     totalProblems: Number(row?.total ?? 0),
@@ -578,59 +540,77 @@ export function getQuestionBankStats(): QuestionBankStats {
 }
 
 /** Backfill topics & canonical slug on existing attempts matching the Question Bank. */
-export function backfillAttemptTopicsFromBank(): number {
-  const db = getDb();
-  const rows = db
-    .prepare(`
+export async function backfillAttemptTopicsFromBank(): Promise<number> {
+  const db = await getDb();
+  const rows = await db.all(`
       SELECT a.id, a.tags, a.slug, p.topics AS bank_topics, p.title_slug AS bank_slug
       FROM attempts a
       INNER JOIN problems p ON a.problem_number = p.frontend_id
-    `)
-    .all();
+    `);
 
-  const update = db.prepare(
-    "UPDATE attempts SET tags = ?, slug = ?, updated_at = ? WHERE id = ?"
-  );
   const now = new Date().toISOString();
-  let updatedCount = 0;
+  const updates: Statement[] = [];
 
-  db.exec("BEGIN");
-  try {
-    for (const row of rows) {
-      const existingTags = parseJsonArray(row.tags);
-      const bankTags = parseJsonArray(row.bank_topics);
-      const nextTags = existingTags.length > 0 ? existingTags : bankTags;
-      const nextSlug = row.bank_slug ? String(row.bank_slug) : (row.slug ? String(row.slug) : null);
+  for (const row of rows) {
+    const existingTags = parseJsonArray(row.tags);
+    const bankTags = parseJsonArray(row.bank_topics);
+    const nextTags = existingTags.length > 0 ? existingTags : bankTags;
+    const nextSlug = row.bank_slug ? String(row.bank_slug) : (row.slug ? String(row.slug) : null);
 
-      const changed =
-        JSON.stringify(existingTags) !== JSON.stringify(nextTags) ||
-        (row.slug ? String(row.slug) : null) !== nextSlug;
+    const changed =
+      JSON.stringify(existingTags) !== JSON.stringify(nextTags) ||
+      (row.slug ? String(row.slug) : null) !== nextSlug;
 
-      if (changed) {
-        update.run(JSON.stringify(nextTags), nextSlug, now, String(row.id));
-        updatedCount += 1;
-      }
+    if (changed) {
+      updates.push({
+        sql: "UPDATE attempts SET tags = ?, slug = ?, updated_at = ? WHERE id = ?",
+        args: [JSON.stringify(nextTags), nextSlug, now, String(row.id)],
+      });
     }
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
   }
 
-  return updatedCount;
+  await db.batch(updates);
+  return updates.length;
 }
 
-export function startSyncLog(startedAt: string): number {
-  const db = getDb();
-  const res = db
-    .prepare(
-      "INSERT INTO sync_logs (started_at, status, problem_count, backfilled_attempts) VALUES (?, 'running', 0, 0)"
-    )
-    .run(startedAt);
-  return Number(res.lastInsertRowid);
+/**
+ * Records a new running sync and returns its ID, or null if one is already running.
+ * Single statement, so two server instances can't both start a sync.
+ */
+export async function startSyncLog(
+  startedAt: string,
+  staleBefore: string
+): Promise<number | null> {
+  const db = await getDb();
+  const res = await db.run(
+    `
+      INSERT INTO sync_logs (started_at, status)
+      SELECT ?, 'running'
+      WHERE NOT EXISTS (
+        SELECT 1 FROM sync_logs WHERE status = 'running' AND started_at > ?
+      )
+    `,
+    startedAt,
+    staleBefore
+  );
+  return res.rowsAffected > 0 ? Number(res.lastInsertRowid) : null;
 }
 
-export function finishSyncLog(
+export async function updateSyncProgress(
+  id: number,
+  problemCount: number,
+  totalCount: number
+): Promise<void> {
+  const db = await getDb();
+  await db.run(
+    "UPDATE sync_logs SET problem_count = ?, total_count = ? WHERE id = ?",
+    problemCount,
+    totalCount,
+    id
+  );
+}
+
+export async function finishSyncLog(
   id: number,
   params: {
     finishedAt: string;
@@ -639,9 +619,9 @@ export function finishSyncLog(
     backfilledAttempts: number;
     error?: string | null;
   }
-): void {
-  const db = getDb();
-  db.prepare(`
+): Promise<void> {
+  const db = await getDb();
+  await db.run(`
     UPDATE sync_logs SET
       finished_at = ?,
       status = ?,
@@ -649,21 +629,17 @@ export function finishSyncLog(
       backfilled_attempts = ?,
       error = ?
     WHERE id = ?
-  `).run(
-    params.finishedAt,
+  `, params.finishedAt,
     params.status,
     params.problemCount,
     params.backfilledAttempts,
     params.error ?? null,
-    id
-  );
+    id);
 }
 
-export function getLatestSyncLog(): SyncLogEntry | null {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT * FROM sync_logs ORDER BY id DESC LIMIT 1")
-    .get();
+export async function getLatestSyncLog(): Promise<SyncLogEntry | null> {
+  const db = await getDb();
+  const row = await db.get("SELECT * FROM sync_logs ORDER BY id DESC LIMIT 1");
   if (!row) return null;
   return {
     id: Number(row.id),
@@ -671,6 +647,7 @@ export function getLatestSyncLog(): SyncLogEntry | null {
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     status: String(row.status),
     problemCount: Number(row.problem_count ?? 0),
+    totalCount: Number(row.total_count ?? 0),
     backfilledAttempts: Number(row.backfilled_attempts ?? 0),
     error: row.error ? String(row.error) : null,
   };

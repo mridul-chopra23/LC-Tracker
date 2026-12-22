@@ -20,8 +20,8 @@ export default async function HomePage({
     const sp = await searchParams;
     return (
       <AuthScreen
-        hasUsers={countUsers() > 0}
-        unclaimedAttempts={countUnclaimedAttempts()}
+        hasUsers={(await countUsers()) > 0}
+        unclaimedAttempts={await countUnclaimedAttempts()}
         googleEnabled={isGoogleAuthConfigured()}
         initialAuthError={sp.auth_error ?? null}
       />

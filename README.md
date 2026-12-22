@@ -18,7 +18,7 @@ A clean, dark-mode LeetCode practice tracker built with **Next.js (App Router)**
 - **Spreadsheet Import / Export & Settings**
   - Import `.xlsx` / `.xls` / `.csv` files (matching `Mridul LC.xlsx`'s format) in replace or append mode
   - Export backups to `.xlsx` with `Attempts` and `Summary` sheets
-  - Edit goal target lines & Y-axis cap (persisted on disk in `data/store.json`)
+  - Edit goal target lines & Y-axis cap (saved per user)
   - Reset back to the seeded Excel data anytime
 - **Question Bank (Ready for Next Phase)**
   - Clean placeholder view + `/api/question-bank` scaffold ready for scheduled LeetCode GraphQL syncing
@@ -32,11 +32,23 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+## Deploying to Vercel
+
+Vercel can't keep a database file on disk, so the live site stores its data in [Turso](https://turso.tech) (hosted SQLite).
+
+1. Create a Turso database, then copy its URL and an auth token into `.env.local` as `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`.
+2. Run `npm run db:push` once to copy `data/lc-tracker.db` into it. Do this before anyone signs in on the live site.
+3. In Vercel, set `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `APP_URL` (the site's public address), then redeploy.
+4. In Google Cloud Console, add `<APP_URL>/api/auth/google/callback` as an authorized redirect URI.
+
+While the Turso variables are set in `.env.local`, `npm run dev` uses the live database too. Remove them to go back to the local file.
+
 ## Project Structure
 
 - `src/data/seed.ts` — Exact 19 attempts & default chart settings from `Mridul LC.xlsx`
 - `src/lib/types.ts` — Shared TypeScript models (`Attempt`, `ChartSettings`, `QuestionBankItem`)
-- `src/lib/store.ts` — Server-side persistence layer (JSON file now; cleanly isolated to swap in SQLite/Prisma/Postgres later)
+- `src/lib/db.ts` — Database connection and schema (Turso, or a local SQLite file)
+- `src/lib/store.ts` — Queries for attempts, settings and the question bank
 - `src/lib/duration.ts` — Duration (`mm:ss` / minutes / Excel time), date, and LeetCode slug helpers
 - `src/lib/excel.ts` — `.xlsx` import/export matching the original spreadsheet format
 - `src/lib/stats.ts` — Difficulty breakdown, success rate, average time, and streak calculations

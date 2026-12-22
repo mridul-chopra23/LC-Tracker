@@ -23,8 +23,8 @@ export async function GET(request: Request) {
   }
 
   try {
-    // 1. Check local SQLite database first (instant).
-    const cached = getProblemByNumber(num);
+    // 1. Check our database first.
+    const cached = await getProblemByNumber(num);
     if (cached) {
       return NextResponse.json({ problem: cached, source: "database" });
     }
@@ -36,7 +36,7 @@ export async function GET(request: Request) {
       );
     }
 
-    // 2. Fallback to live LeetCode GraphQL lookup and cache in SQLite.
+    // 2. Fallback to live LeetCode GraphQL lookup and cache it.
     const fetched = await fetchProblemByNumberFromLeetCode(num);
     if (!fetched) {
       return NextResponse.json(
@@ -45,7 +45,7 @@ export async function GET(request: Request) {
       );
     }
 
-    upsertProblems([fetched]);
+    await upsertProblems([fetched]);
     return NextResponse.json({ problem: fetched, source: "leetcode" });
   } catch (err) {
     console.error(`GET /api/question-bank/lookup?number=${num} failed:`, err);

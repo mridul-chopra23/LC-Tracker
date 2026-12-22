@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
-import { getDb } from "@/lib/db";
+import { getDb, type Statement } from "@/lib/db";
 import type { AuthUser } from "@/lib/types";
 
 export const SESSION_COOKIE_NAME = "lc_session";
@@ -30,31 +30,23 @@ export function verifyPassword(password: string, stored: string): boolean {
   }
 }
 
-export function countUsers(): number {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT COUNT(*) AS count FROM users")
-    .get() as { count: number } | undefined;
+export async function countUsers(): Promise<number> {
+  const db = await getDb();
+  const row = await db.get("SELECT COUNT(*) AS count FROM users") as { count: number } | undefined;
   return Number(row?.count ?? 0);
 }
 
-export function countUnclaimedAttempts(): number {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT COUNT(*) AS count FROM attempts WHERE user_id IS NULL")
-    .get() as { count: number } | undefined;
+export async function countUnclaimedAttempts(): Promise<number> {
+  const db = await getDb();
+  const row = await db.get("SELECT COUNT(*) AS count FROM attempts WHERE user_id IS NULL") as { count: number } | undefined;
   return Number(row?.count ?? 0);
 }
 
-export function findUserByUsername(
+export async function findUserByUsername(
   username: string
-): (AuthUser & { passwordHash: string }) | null {
-  const db = getDb();
-  const row = db
-    .prepare(
-      "SELECT id, username, display_name, email, avatar_url, password_hash, created_at FROM users WHERE LOWER(username) = LOWER(?)"
-    )
-    .get(username.trim());
+): Promise<(AuthUser & { passwordHash: string }) | null> {
+  const db = await getDb();
+  const row = await db.get("SELECT id, username, display_name, email, avatar_url, password_hash, created_at FROM users WHERE LOWER(username) = LOWER(?)", username.trim());
   if (!row) return null;
   return {
     id: String(row.id),
@@ -67,32 +59,33 @@ export function findUserByUsername(
   };
 }
 
-function claimOrphanDataForFirstUser(userId: string): number {
-  const db = getDb();
-  const claimRes = db
-    .prepare("UPDATE attempts SET user_id = ? WHERE user_id IS NULL")
-    .run(userId);
-  const legacyKeys = [
-    "easyGoalMins",
-    "mediumGoalMins",
-    "hardGoalMins",
-    "yAxisCapMins",
+/**
+ * Statements that hand pre-existing single-user attempts & chart goals to a new user.
+ * Run in the same batch as the user's INSERT: they only act if it is the sole account.
+ */
+function claimOrphanDataStatements(userId: string): Statement[] {
+  return [
+    {
+      sql: `
+        UPDATE attempts SET user_id = ?
+        WHERE user_id IS NULL AND (SELECT COUNT(*) FROM users) = 1
+      `,
+      args: [userId],
+    },
+    {
+      sql: `
+        INSERT OR IGNORE INTO user_settings (user_id, key, value)
+        SELECT ?, key, value FROM settings
+        WHERE key IN ('easyGoalMins', 'mediumGoalMins', 'hardGoalMins', 'yAxisCapMins')
+          AND (SELECT COUNT(*) FROM users) = 1
+      `,
+      args: [userId],
+    },
   ];
-  const getLegacy = db.prepare("SELECT value FROM settings WHERE key = ?");
-  const putUserSetting = db.prepare(
-    "INSERT OR IGNORE INTO user_settings (user_id, key, value) VALUES (?, ?, ?)"
-  );
-  for (const key of legacyKeys) {
-    const row = getLegacy.get(key) as { value?: string } | undefined;
-    if (row?.value) {
-      putUserSetting.run(userId, key, String(row.value));
-    }
-  }
-  return claimRes.changes;
 }
 
-function generateUniqueUsername(base: string): string {
-  const db = getDb();
+async function generateUniqueUsername(base: string): Promise<string> {
+  const db = await getDb();
   const cleaned =
     base
       .toLowerCase()
@@ -103,10 +96,12 @@ function generateUniqueUsername(base: string): string {
   const candidateBase = cleaned.length >= 3 ? cleaned : `${cleaned}user`;
   let candidate = candidateBase;
   let suffix = 2;
-  const check = db.prepare(
-    "SELECT 1 FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1"
-  );
-  while (check.get(candidate)) {
+  while (
+    await db.get(
+      "SELECT 1 FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1",
+      candidate
+    )
+  ) {
     candidate = `${candidateBase.slice(0, 28)}${suffix}`;
     suffix += 1;
   }
@@ -117,32 +112,30 @@ function generateUniqueUsername(base: string): string {
  * Link or create a user from a verified Google OpenID profile.
  * If this is the very first user on the instance, claims any orphan local data.
  */
-export function findOrCreateGoogleUser(params: {
+export async function findOrCreateGoogleUser(params: {
   sub: string;
   email: string;
   name: string;
   picture?: string | null;
-}): { user: AuthUser; claimedAttempts: number } {
-  const db = getDb();
+}): Promise<{ user: AuthUser; claimedAttempts: number }> {
+  const db = await getDb();
   const now = new Date().toISOString();
   const normalizedEmail = params.email.trim().toLowerCase();
   const displayName = params.name.trim() || normalizedEmail.split("@")[0];
   const picture = params.picture?.trim() || null;
 
   // 1. Existing Google account link
-  const existingLink = db
-    .prepare(`
+  const existingLink = await db.get(`
       SELECT u.id, u.username, u.display_name, u.email, u.avatar_url, u.created_at
       FROM oauth_accounts oa
       INNER JOIN users u ON u.id = oa.user_id
       WHERE oa.provider = 'google' AND oa.provider_account_id = ?
-    `)
-    .get(params.sub);
+    `, params.sub);
 
   if (existingLink) {
     const id = String(existingLink.id);
     if (picture && picture !== existingLink.avatar_url) {
-      db.prepare("UPDATE users SET avatar_url = ? WHERE id = ?").run(picture, id);
+      await db.run("UPDATE users SET avatar_url = ? WHERE id = ?", picture, id);
     }
     return {
       user: {
@@ -157,81 +150,80 @@ export function findOrCreateGoogleUser(params: {
     };
   }
 
-  let claimedAttempts = 0;
+  // 2. Link to existing user with the same verified email
+  const byEmail = await db.get(
+    "SELECT id, username, display_name, email, avatar_url, created_at FROM users WHERE LOWER(email) = LOWER(?)",
+    normalizedEmail
+  );
 
-  db.exec("BEGIN");
-  try {
-    // 2. Link to existing user with the same verified email
-    const byEmail = db
-      .prepare(
-        "SELECT id, username, display_name, email, avatar_url, created_at FROM users WHERE LOWER(email) = LOWER(?)"
-      )
-      .get(normalizedEmail);
-
-    if (byEmail) {
-      const id = String(byEmail.id);
-      db.prepare(`
-        INSERT OR IGNORE INTO oauth_accounts (provider, provider_account_id, user_id, email, created_at)
-        VALUES ('google', ?, ?, ?, ?)
-      `).run(params.sub, id, normalizedEmail, now);
-
-      if (picture && !byEmail.avatar_url) {
-        db.prepare("UPDATE users SET avatar_url = ? WHERE id = ?").run(picture, id);
-      }
-      db.exec("COMMIT");
-      return {
-        user: {
-          id,
-          username: String(byEmail.username),
-          displayName: String(byEmail.display_name),
-          email: normalizedEmail,
-          avatarUrl: picture ?? (byEmail.avatar_url ? String(byEmail.avatar_url) : null),
-          createdAt: String(byEmail.created_at),
-        },
-        claimedAttempts: 0,
-      };
+  if (byEmail) {
+    const id = String(byEmail.id);
+    const statements: Statement[] = [
+      {
+        sql: `
+          INSERT OR IGNORE INTO oauth_accounts (provider, provider_account_id, user_id, email, created_at)
+          VALUES ('google', ?, ?, ?, ?)
+        `,
+        args: [params.sub, id, normalizedEmail, now],
+      },
+    ];
+    if (picture && !byEmail.avatar_url) {
+      statements.push({
+        sql: "UPDATE users SET avatar_url = ? WHERE id = ?",
+        args: [picture, id],
+      });
     }
-
-    // 3. Create brand-new user account
-    const existingUsers = Number(
-      (db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number })
-        .count
-    );
-    const id = crypto.randomUUID();
-    const username = generateUniqueUsername(normalizedEmail.split("@")[0] || displayName);
-    // Unusable password sentinel so password login can never match an OAuth-only account
-    const unusableHash = `oauth:google:${crypto.randomBytes(24).toString("hex")}`;
-
-    db.prepare(`
-      INSERT INTO users (id, username, display_name, email, avatar_url, password_hash, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, username, displayName, normalizedEmail, picture, unusableHash, now);
-
-    db.prepare(`
-      INSERT INTO oauth_accounts (provider, provider_account_id, user_id, email, created_at)
-      VALUES ('google', ?, ?, ?, ?)
-    `).run(params.sub, id, normalizedEmail, now);
-
-    if (existingUsers === 0) {
-      claimedAttempts = claimOrphanDataForFirstUser(id);
-    }
-
-    db.exec("COMMIT");
+    await db.batch(statements);
     return {
       user: {
         id,
-        username,
-        displayName,
+        username: String(byEmail.username),
+        displayName: String(byEmail.display_name),
         email: normalizedEmail,
-        avatarUrl: picture,
-        createdAt: now,
+        avatarUrl: picture ?? (byEmail.avatar_url ? String(byEmail.avatar_url) : null),
+        createdAt: String(byEmail.created_at),
       },
-      claimedAttempts,
+      claimedAttempts: 0,
     };
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
   }
+
+  // 3. Create brand-new user account
+  const id = crypto.randomUUID();
+  const username = await generateUniqueUsername(
+    normalizedEmail.split("@")[0] || displayName
+  );
+  // Unusable password sentinel so password login can never match an OAuth-only account
+  const unusableHash = `oauth:google:${crypto.randomBytes(24).toString("hex")}`;
+
+  const results = await db.batch([
+    {
+      sql: `
+        INSERT INTO users (id, username, display_name, email, avatar_url, password_hash, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `,
+      args: [id, username, displayName, normalizedEmail, picture, unusableHash, now],
+    },
+    {
+      sql: `
+        INSERT INTO oauth_accounts (provider, provider_account_id, user_id, email, created_at)
+        VALUES ('google', ?, ?, ?, ?)
+      `,
+      args: [params.sub, id, normalizedEmail, now],
+    },
+    ...claimOrphanDataStatements(id),
+  ]);
+
+  return {
+    user: {
+      id,
+      username,
+      displayName,
+      email: normalizedEmail,
+      avatarUrl: picture,
+      createdAt: now,
+    },
+    claimedAttempts: results[2].rowsAffected,
+  };
 }
 
 export function isGoogleAuthConfigured(): boolean {
@@ -258,108 +250,72 @@ export function getAppOrigin(request: Request): string {
  * Create a user account. If this is the very first user on the instance,
  * automatically claim any pre-existing single-user attempts & chart settings.
  */
-export function registerUser(params: {
+export async function registerUser(params: {
   username: string;
   displayName: string;
   password: string;
-}): { user: AuthUser; claimedAttempts: number } {
-  const db = getDb();
+}): Promise<{ user: AuthUser; claimedAttempts: number }> {
+  const db = await getDb();
   const id = crypto.randomUUID();
   const username = params.username.trim();
   const displayName = params.displayName.trim() || username;
   const passwordHash = hashPassword(params.password);
   const now = new Date().toISOString();
 
-  let claimedAttempts = 0;
-
-  db.exec("BEGIN");
-  try {
-    const existingUsers = Number(
-      (db.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number })
-        .count
-    );
-
-    db.prepare(`
-      INSERT INTO users (id, username, display_name, password_hash, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(id, username, displayName, passwordHash, now);
-
-    if (existingUsers === 0) {
-      const claimRes = db
-        .prepare("UPDATE attempts SET user_id = ? WHERE user_id IS NULL")
-        .run(id);
-      claimedAttempts = claimRes.changes;
-
-      // Copy existing global chart goal settings to the first user
-      const legacyKeys = [
-        "easyGoalMins",
-        "mediumGoalMins",
-        "hardGoalMins",
-        "yAxisCapMins",
-      ];
-      const getLegacy = db.prepare("SELECT value FROM settings WHERE key = ?");
-      const putUserSetting = db.prepare(
-        "INSERT OR IGNORE INTO user_settings (user_id, key, value) VALUES (?, ?, ?)"
-      );
-      for (const key of legacyKeys) {
-        const row = getLegacy.get(key) as { value?: string } | undefined;
-        if (row?.value) {
-          putUserSetting.run(id, key, String(row.value));
-        }
-      }
-    }
-
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+  const results = await db.batch([
+    {
+      sql: `
+        INSERT INTO users (id, username, display_name, password_hash, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `,
+      args: [id, username, displayName, passwordHash, now],
+    },
+    ...claimOrphanDataStatements(id),
+  ]);
 
   return {
     user: { id, username, displayName, createdAt: now },
-    claimedAttempts,
+    claimedAttempts: results[1].rowsAffected,
   };
 }
 
-export function createSession(userId: string): {
+export async function createSession(userId: string): Promise<{
   token: string;
   expiresAt: Date;
-} {
-  const db = getDb();
+}> {
+  const db = await getDb();
   const token = crypto.randomBytes(32).toString("hex");
   const tokenHash = hashToken(token);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + SESSION_TTL_DAYS * 86400 * 1000);
 
   // Opportunistically clean expired sessions
-  db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now.toISOString());
+  await db.run("DELETE FROM sessions WHERE expires_at <= ?", now.toISOString());
 
-  db.prepare(`
+  await db.run(`
     INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
     VALUES (?, ?, ?, ?)
-  `).run(tokenHash, userId, now.toISOString(), expiresAt.toISOString());
+  `, tokenHash, userId, now.toISOString(), expiresAt.toISOString());
 
   return { token, expiresAt };
 }
 
-export function deleteSessionByToken(token: string | undefined): void {
+export async function deleteSessionByToken(token: string | undefined): Promise<void> {
   if (!token) return;
-  const db = getDb();
-  db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+  const db = await getDb();
+  await db.run("DELETE FROM sessions WHERE token_hash = ?", hashToken(token));
 }
 
-export function getUserFromSessionToken(token: string | undefined): AuthUser | null {
+export async function getUserFromSessionToken(token: string | undefined): Promise<AuthUser | null> {
   if (!token) return null;
-  const db = getDb();
+  const db = await getDb();
   const now = new Date().toISOString();
-  const row = db
-    .prepare(`
+  const row = await db.get(`
       SELECT u.id, u.username, u.display_name, u.email, u.avatar_url, u.created_at
       FROM sessions s
       INNER JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ? AND s.expires_at > ?
-    `)
-    .get(hashToken(token), now);
+    `, hashToken(token), now);
 
   if (!row) return null;
   return {

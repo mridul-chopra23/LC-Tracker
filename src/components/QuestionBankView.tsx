@@ -143,10 +143,10 @@ export function QuestionBankView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-2xl">
             <h2 className="text-lg font-semibold text-white">
-              LeetCode Question Bank (SQLite)
+              LeetCode Question Bank
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-[#9ca3b5]">
-              Stored locally in <code className="font-mono text-[#d8dce6]">data/lc-tracker.db</code>. When you log an attempt and type an LC #, title, difficulty, and topics auto-fill straight from this database (with live LeetCode fallback if missing).
+              Shared by everyone using the app. When you log an attempt and type an LC #, title, difficulty, and topics auto-fill straight from this database (with live LeetCode fallback if missing).
             </p>
           </div>
           <button

@@ -11,7 +11,7 @@ export async function GET() {
   const user = await getCurrentUser();
   return NextResponse.json({
     user,
-    hasUsers: countUsers() > 0,
-    unclaimedAttempts: countUnclaimedAttempts(),
+    hasUsers: (await countUsers()) > 0,
+    unclaimedAttempts: await countUnclaimedAttempts(),
   });
 }

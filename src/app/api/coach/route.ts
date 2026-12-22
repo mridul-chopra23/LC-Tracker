@@ -49,8 +49,8 @@ export async function GET(request: Request) {
     ]);
     const topicNeeds = analyzeTopicNeeds(attempts, settings.mediumGoalMins);
 
-    // Load full local SQLite question bank (fast — ~4k rows) for blind recommendation scoring
-    const { problems: allProblems } = searchProblems({ limit: 10000, offset: 0 });
+    // Load question bank (fast — ~4k rows) for blind recommendation scoring
+    const { problems: allProblems } = await searchProblems({ limit: 10000, offset: 0 });
     const recommendations = pickBlindRecommendations({
       allProblems,
       attempts,

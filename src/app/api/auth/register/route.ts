@@ -35,7 +35,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: firstErr }, { status: 400 });
     }
 
-    const existing = findUserByUsername(parsed.data.username);
+    const existing = await findUserByUsername(parsed.data.username);
     if (existing) {
       return NextResponse.json(
         { error: "That username is already taken" },
@@ -43,13 +43,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const { user, claimedAttempts } = registerUser({
+    const { user, claimedAttempts } = await registerUser({
       username: parsed.data.username,
       displayName: parsed.data.displayName || parsed.data.username,
       password: parsed.data.password,
     });
 
-    const { token, expiresAt } = createSession(user.id);
+    const { token, expiresAt } = await createSession(user.id);
     const response = NextResponse.json(
       { user, claimedAttempts },
       { status: 201 }

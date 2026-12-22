@@ -96,6 +96,7 @@ export interface SyncLogEntry {
   finishedAt: string | null;
   status: string;
   problemCount: number;
+  totalCount: number;
   backfilledAttempts: number;
   error: string | null;
 }

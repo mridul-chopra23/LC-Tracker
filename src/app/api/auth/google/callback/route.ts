@@ -135,14 +135,14 @@ export async function GET(request: Request) {
       );
     }
 
-    const { user } = findOrCreateGoogleUser({
+    const { user } = await findOrCreateGoogleUser({
       sub: profile.sub,
       email: profile.email,
       name: profile.name ?? profile.email.split("@")[0],
       picture: profile.picture ?? null,
     });
 
-    const { token, expiresAt } = createSession(user.id);
+    const { token, expiresAt } = await createSession(user.id);
     const response = NextResponse.redirect(`${origin}/`);
     response.cookies.set(
       SESSION_COOKIE_NAME,

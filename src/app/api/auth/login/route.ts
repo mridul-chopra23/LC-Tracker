@@ -24,7 +24,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const found = findUserByUsername(parsed.data.username);
+    const found = await findUserByUsername(parsed.data.username);
     if (!found || !verifyPassword(parsed.data.password, found.passwordHash)) {
       return NextResponse.json(
         { error: "Invalid username or password" },
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const { token, expiresAt } = createSession(found.id);
+    const { token, expiresAt } = await createSession(found.id);
     const response = NextResponse.json({
       user: {
         id: found.id,

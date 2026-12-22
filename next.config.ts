@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  serverExternalPackages: ["node:sqlite"],
+  serverExternalPackages: ["@libsql/client", "libsql"],
 };
 
 export default nextConfig;

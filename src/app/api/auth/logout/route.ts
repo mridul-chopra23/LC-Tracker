@@ -6,7 +6,7 @@ export async function POST() {
   try {
     const store = await cookies();
     const token = store.get(SESSION_COOKIE_NAME)?.value;
-    deleteSessionByToken(token);
+    await deleteSessionByToken(token);
 
     const response = NextResponse.json({ ok: true });
     response.cookies.set(SESSION_COOKIE_NAME, "", {

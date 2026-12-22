@@ -7,9 +7,11 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "sync:lc": "node scripts/sync-lc.mjs"
+    "sync:lc": "node --env-file-if-exists=.env.local scripts/sync-lc.mjs",
+    "db:push": "node --env-file-if-exists=.env.local scripts/push-to-turso.mjs"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "lucide-react": "^0.475.0",
     "next": "^15.2.4",
     "react": "^19.0.0",
