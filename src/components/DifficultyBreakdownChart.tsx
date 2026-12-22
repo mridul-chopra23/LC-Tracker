@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo } from "react";
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
+import { useMemo, useState } from "react";
+import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
 import { Attempt } from "@/lib/types";
 import { computeDifficultyStats, DIFFICULTY_COLORS } from "@/lib/stats";
 
@@ -20,6 +20,9 @@ export function DifficultyBreakdownChart({ attempts }: { attempts: Attempt[] }) 
         })),
     [stats]
   );
+
+  const [hovered, setHovered] = useState<string | null>(null);
+  const active = chartData.find((d) => d.name === hovered);
 
   return (
     <div className="flex flex-col rounded-xl border border-[#232732] bg-[#14171f] p-5">
@@ -51,50 +54,36 @@ export function DifficultyBreakdownChart({ attempts }: { attempts: Attempt[] }) 
                 paddingAngle={2}
                 stroke="#14171f"
                 strokeWidth={2}
+                onMouseEnter={(entry: { name?: string }) =>
+                  setHovered(entry.name ?? null)
+                }
+                onMouseLeave={() => setHovered(null)}
               >
                 {chartData.map((entry) => (
-                  <Cell key={entry.name} fill={entry.color} />
+                  <Cell
+                    key={entry.name}
+                    fill={entry.color}
+                    fillOpacity={active && active.name !== entry.name ? 0.35 : 1}
+                  />
                 ))}
               </Pie>
-              <Tooltip
-                content={({ active, payload }) => {
-                  if (!active || !payload?.length) return null;
-                  const item = payload[0].payload as (typeof chartData)[number];
-                  return (
-                    <div className="rounded-lg border border-[#2c3140] bg-[#1a1e28] px-3 py-2 text-xs shadow-xl">
-                      <div className="mb-1 flex items-center gap-1.5 font-semibold text-white">
-                        <span
-                          className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: item.color }}
-                        />
-                        {item.name}
-                      </div>
-                      <div className="space-y-0.5 font-mono text-[#c5cad6] tabular-nums">
-                        <div>
-                          Count: <span className="text-white">{item.value}</span>
-                        </div>
-                        <div>
-                          Share:{" "}
-                          <span className="text-white">{item.proportion}%</span>
-                        </div>
-                        <div>
-                          Solved:{" "}
-                          <span className="text-white">{item.successRate}%</span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }}
-              />
             </PieChart>
           </ResponsiveContainer>
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
             <span className="font-mono text-3xl font-bold text-white tabular-nums">
-              {attempts.length}
+              {active ? active.value : attempts.length}
             </span>
-            <span className="text-[11px] uppercase tracking-wider text-[#7d8597]">
-              attempts
+            <span
+              className="text-[11px] uppercase tracking-wider text-[#7d8597]"
+              style={active && { color: active.color }}
+            >
+              {active ? active.name : "attempts"}
             </span>
+            {active && (
+              <span className="mt-0.5 font-mono text-[10px] text-[#aeb5c5] tabular-nums">
+                {active.successRate}% solved
+              </span>
+            )}
           </div>
         </div>
       )}

@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import {
   CartesianGrid,
   ComposedChart,
+  Customized,
   Line,
   ReferenceLine,
   ResponsiveContainer,
@@ -27,6 +28,7 @@ interface ChartPoint {
   title: string;
   date: string;
   shortDate: string;
+  loggedAt: string | null;
   difficulty: Difficulty;
   durationSeconds: number;
   mins: number;
@@ -39,26 +41,116 @@ interface ChartPoint {
 }
 
 interface CustomDotProps {
-  cx?: number;
-  cy?: number;
+  cx?: number | null;
+  cy?: number | null;
   payload?: ChartPoint;
   difficulty: Difficulty;
 }
 
 function AttemptDot({ cx, cy, payload, difficulty }: CustomDotProps) {
-  if (cx === undefined || cy === undefined || !payload) return null;
+  // Each series is null for the other difficulties' attempts; those have no position.
+  if (cx == null || cy == null || payload?.difficulty !== difficulty) return null;
   const color = DIFFICULTY_COLORS[difficulty];
   const isSolved = payload.solved;
   return (
     <circle
       cx={cx}
       cy={cy}
-      r={isSolved ? 5 : 5}
+      r={5}
       fill={isSolved ? color : "#14171f"}
       stroke={color}
       strokeWidth={isSolved ? 1.5 : 2.2}
       style={{ cursor: "pointer" }}
     />
+  );
+}
+
+interface DayGroup {
+  date: string;
+  label: string;
+  first: number;
+  count: number;
+}
+
+const AXIS_PADDING = 12;
+
+/** Horizontal distance between neighbouring attempts. */
+function slotWidth(axisWidth: number, attemptCount: number): number {
+  return attemptCount > 1 ? (axisWidth - 2 * AXIS_PADDING) / (attemptCount - 1) : 0;
+}
+
+/** Clock time an attempt was logged, or null if that isn't a real time on its date. */
+function formatLoggedTime(date: string, createdAt: string): string | null {
+  // Seeded and imported attempts carry a placeholder time on an exact minute.
+  if (createdAt.endsWith(":00.000Z")) return null;
+  const logged = new Date(createdAt);
+  if (Number.isNaN(logged.getTime())) return null;
+  // Backdated attempts were logged on a different day than they were done.
+  if (logged.toLocaleDateString("en-CA") !== date) return null;
+  return logged.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** Shades every other day so attempts from the same day read as one group. */
+function DayBands({
+  days,
+  attemptCount,
+  offset,
+}: {
+  days: DayGroup[];
+  attemptCount: number;
+  offset?: { left: number; top: number; width: number; height: number };
+}) {
+  if (!offset) return null;
+  const step = slotWidth(offset.width, attemptCount);
+  const left = offset.left;
+  const right = left + offset.width;
+  return (
+    <g>
+      {days.map((day, i) => {
+        if (i % 2 === 1) return null;
+        const start = left + AXIS_PADDING + (day.first - 1.5) * step;
+        const x1 = i === 0 ? left : start;
+        const x2 = i === days.length - 1 ? right : start + day.count * step;
+        return (
+          <rect
+            key={day.date}
+            className="day-band"
+            x={x1}
+            y={offset.top}
+            width={Math.max(0, x2 - x1)}
+            height={offset.height}
+            fill="#ffffff"
+            fillOpacity={0.025}
+          />
+        );
+      })}
+    </g>
+  );
+}
+
+/** Date label centred under all of that day's attempts. */
+function DayTick({
+  x = 0,
+  y = 0,
+  width = 0,
+  payload,
+  days,
+  attemptCount,
+}: {
+  x?: number;
+  y?: number;
+  width?: number;
+  payload?: { value: number };
+  days: DayGroup[];
+  attemptCount: number;
+}) {
+  const day = days.find((d) => d.first === payload?.value);
+  if (!day) return null;
+  const centre = x + (slotWidth(width, attemptCount) * (day.count - 1)) / 2;
+  return (
+    <text x={centre} y={y} dy="0.71em" textAnchor="middle" fill="#7d8597" fontSize={11}>
+      {day.label}
+    </text>
   );
 }
 
@@ -98,6 +190,7 @@ export function TimeByDifficultyChart({
           title: a.title,
           date: a.date,
           shortDate: formatShortDate(a.date),
+          loggedAt: formatLoggedTime(a.date, a.createdAt),
           difficulty: a.difficulty,
           durationSeconds: a.durationSeconds,
           mins: capped,
@@ -112,6 +205,18 @@ export function TimeByDifficultyChart({
     [sortedAttempts, settings.yAxisCapMins]
   );
 
+  // Attempts are already in the order they were logged, so each day is one run.
+  const days: DayGroup[] = useMemo(() => {
+    const groups: DayGroup[] = [];
+    for (const pt of data) {
+      const last = groups[groups.length - 1];
+      if (last?.date === pt.date) last.count += 1;
+      else
+        groups.push({ date: pt.date, label: pt.shortDate, first: pt.index, count: 1 });
+    }
+    return groups;
+  }, [data]);
+
   const toggleDifficulty = (d: Difficulty) => {
     setVisible((prev) => ({ ...prev, [d]: !prev[d] }));
   };
@@ -125,7 +230,7 @@ export function TimeByDifficultyChart({
           </h3>
           <p className="text-xs text-[#7d8597]">
             Filled dots = solved · Hollow rings = unsolved · Dashed lines = goal
-            targets
+            targets · Shading groups each day, in the order logged
           </p>
         </div>
 
@@ -184,7 +289,7 @@ export function TimeByDifficultyChart({
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart
               data={data}
-              margin={{ top: 10, right: 20, left: -8, bottom: 4 }}
+              margin={{ top: 10, right: 58, left: -8, bottom: 4 }}
               onClick={(state) => {
                 if (!onSelectAttempt || !state?.activePayload?.[0]?.payload) return;
                 const pt = state.activePayload[0].payload as ChartPoint;
@@ -192,6 +297,9 @@ export function TimeByDifficultyChart({
                 if (found) onSelectAttempt(found);
               }}
             >
+              <Customized
+                component={<DayBands days={days} attemptCount={data.length} />}
+              />
               <CartesianGrid
                 stroke="#222633"
                 strokeDasharray="3 3"
@@ -199,11 +307,13 @@ export function TimeByDifficultyChart({
               />
               <XAxis
                 dataKey="index"
+                ticks={days.map((d) => d.first)}
+                padding={{ left: AXIS_PADDING, right: AXIS_PADDING }}
                 tickFormatter={(val: number) => {
                   const pt = data[val - 1];
                   return pt ? pt.shortDate : "";
                 }}
-                tick={{ fill: "#7d8597", fontSize: 11 }}
+                tick={<DayTick days={days} attemptCount={data.length} />}
                 axisLine={{ stroke: "#2a2f3d" }}
                 tickLine={false}
                 minTickGap={24}
@@ -224,7 +334,7 @@ export function TimeByDifficultyChart({
                   strokeOpacity={0.65}
                   label={{
                     value: `Easy ${settings.easyGoalMins}m`,
-                    position: "insideTopRight",
+                    position: "right",
                     fill: DIFFICULTY_COLORS.Easy,
                     fontSize: 10,
                   }}
@@ -238,7 +348,7 @@ export function TimeByDifficultyChart({
                   strokeOpacity={0.65}
                   label={{
                     value: `Med ${settings.mediumGoalMins}m`,
-                    position: "insideTopRight",
+                    position: "right",
                     fill: DIFFICULTY_COLORS.Medium,
                     fontSize: 10,
                   }}
@@ -252,7 +362,7 @@ export function TimeByDifficultyChart({
                   strokeOpacity={0.65}
                   label={{
                     value: `Hard ${settings.hardGoalMins}m`,
-                    position: "insideTopRight",
+                    position: "right",
                     fill: DIFFICULTY_COLORS.Hard,
                     fontSize: 10,
                   }}
@@ -291,7 +401,10 @@ export function TimeByDifficultyChart({
                       </div>
                       <div className="font-medium text-white">{pt.title}</div>
                       <div className="mt-1.5 flex items-center gap-3 font-mono text-[#aeb5c5] tabular-nums">
-                        <span>{formatDisplayDate(pt.date)}</span>
+                        <span>
+                          {formatDisplayDate(pt.date)}
+                          {pt.loggedAt && ` · ${pt.loggedAt}`}
+                        </span>
                         <span className="text-white">
                           {formatDurationClock(pt.durationSeconds)} ({pt.rawMins}
                           m)
