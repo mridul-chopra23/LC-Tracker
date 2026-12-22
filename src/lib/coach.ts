@@ -1,0 +1,356 @@
+import { secondsToMinutes } from "@/lib/duration";
+import type {
+  Attempt,
+  BlindRecommendation,
+  CoachReport,
+  CoachUrgency,
+  Difficulty,
+  QuestionBankItem,
+  TopicNeed,
+} from "@/lib/types";
+
+/**
+ * Deterministic scoring rule matching the user's practice goal:
+ *  - Unsolved attempt       -> "Definitely needs practice" (+3.0 per topic)
+ *  - Solved > mediumGoalMins -> "Needs practice"           (+1.5 per topic, up to +2.2 if very slow)
+ *  - Solved <= mediumGoalMins-> "On track"                 (-0.5 relief per topic, floored at 0)
+ */
+export function analyzeTopicNeeds(
+  attempts: Attempt[],
+  mediumGoalMins: number
+): TopicNeed[] {
+  const goalSecs = Math.max(60, mediumGoalMins * 60);
+  const buckets = new Map<
+    string,
+    {
+      total: number;
+      unsolved: number;
+      overGoal: number;
+      withinGoal: number;
+      totalSecs: number;
+      rawScore: number;
+    }
+  >();
+
+  for (const a of attempts) {
+    const topics = a.tags ?? [];
+    if (topics.length === 0) continue;
+
+    let delta = 0;
+    let isUnsolved = false;
+    let isOverGoal = false;
+    let isWithinGoal = false;
+
+    if (!a.solved) {
+      isUnsolved = true;
+      delta = 3.0;
+    } else if (a.durationSeconds > goalSecs) {
+      isOverGoal = true;
+      const ratio = a.durationSeconds / goalSecs;
+      delta = Math.min(2.2, 1.5 + Math.max(0, ratio - 1) * 0.5);
+    } else {
+      isWithinGoal = true;
+      delta = -0.5;
+    }
+
+    for (const topic of topics) {
+      const b = buckets.get(topic) ?? {
+        total: 0,
+        unsolved: 0,
+        overGoal: 0,
+        withinGoal: 0,
+        totalSecs: 0,
+        rawScore: 0,
+      };
+      b.total += 1;
+      b.totalSecs += a.durationSeconds;
+      if (isUnsolved) b.unsolved += 1;
+      if (isOverGoal) b.overGoal += 1;
+      if (isWithinGoal) b.withinGoal += 1;
+      b.rawScore += delta;
+      buckets.set(topic, b);
+    }
+  }
+
+  const list: TopicNeed[] = [];
+  for (const [topic, b] of buckets.entries()) {
+    const needScore = Math.max(0, Math.round(b.rawScore * 10) / 10);
+    let urgency: CoachUrgency;
+    if (b.unsolved > 0 && needScore >= 2.5) {
+      urgency = "critical";
+    } else if (b.unsolved > 0 || b.overGoal > 0) {
+      urgency = needScore >= 4 ? "critical" : "needs_practice";
+    } else {
+      urgency = "solid";
+    }
+
+    list.push({
+      topic,
+      totalAttempts: b.total,
+      unsolvedCount: b.unsolved,
+      overGoalCount: b.overGoal,
+      withinGoalCount: b.withinGoal,
+      avgMins: b.total > 0 ? secondsToMinutes(b.totalSecs / b.total) : 0,
+      needScore,
+      urgency,
+    });
+  }
+
+  return list.sort((a, b) => {
+    const rank = { critical: 0, needs_practice: 1, solid: 2 };
+    if (rank[a.urgency] !== rank[b.urgency]) return rank[a.urgency] - rank[b.urgency];
+    if (b.needScore !== a.needScore) return b.needScore - a.needScore;
+    if (b.unsolvedCount !== a.unsolvedCount) return b.unsolvedCount - a.unsolvedCount;
+    return b.overGoalCount - a.overGoalCount;
+  });
+}
+
+function seededRandom(seed: number): () => number {
+  let s = seed % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+/**
+ * Picks unattempted questions from the Question Bank weighted by weak-topic overlap.
+ * Strips ALL topics & match reasons before returning so practice stays 100% blind.
+ */
+export function pickBlindRecommendations(params: {
+  allProblems: QuestionBankItem[];
+  attempts: Attempt[];
+  topicNeeds: TopicNeed[];
+  count: number;
+  difficulty: "All" | Difficulty;
+  includePaid: boolean;
+  excludeIds: Set<number>;
+  seed: number;
+}): BlindRecommendation[] {
+  const {
+    allProblems,
+    attempts,
+    topicNeeds,
+    count,
+    difficulty,
+    includePaid,
+    excludeIds,
+    seed,
+  } = params;
+
+  const attemptedIds = new Set<number>();
+  for (const a of attempts) {
+    if (a.problemNumber !== null) attemptedIds.add(a.problemNumber);
+  }
+
+  const weakMap = new Map<string, number>();
+  for (const t of topicNeeds) {
+    if (t.urgency === "critical" || t.urgency === "needs_practice") {
+      weakMap.set(t.topic, Math.max(0.5, t.needScore));
+    }
+  }
+
+  // Fallback if user has no weak topics yet: pick evenly from all topics
+  const hasWeakTopics = weakMap.size > 0;
+  const rng = seededRandom(seed);
+
+  interface ScoredCandidate {
+    problem: QuestionBankItem;
+    score: number;
+    matchedTopics: string[];
+  }
+
+  const candidates: ScoredCandidate[] = [];
+  for (const p of allProblems) {
+    if (attemptedIds.has(p.frontendId)) continue;
+    if (excludeIds.has(p.frontendId)) continue;
+    if (!includePaid && p.isPaidOnly) continue;
+    if (difficulty !== "All" && p.difficulty !== difficulty) continue;
+
+    // Filter out super-obscure very low acceptance outliers if no preference, keep broad pool
+    const matchedTopics: string[] = [];
+    let score = 0;
+
+    if (hasWeakTopics) {
+      for (const topic of p.topics) {
+        const w = weakMap.get(topic);
+        if (w !== undefined) {
+          score += w;
+          matchedTopics.push(topic);
+        }
+      }
+      if (score <= 0) continue;
+
+      // Slight boost for Medium when user hasn't picked a difficulty filter (matches medium goal focus)
+      if (difficulty === "All") {
+        if (p.difficulty === "Medium") score *= 1.15;
+        else if (p.difficulty === "Easy") score *= 0.92;
+        else score *= 0.85;
+      }
+
+      // Normalize slightly so 8-tag problems don't dominate over focused 2-3 tag problems
+      const tagCountPenalty = Math.max(1, Math.pow(p.topics.length / 2.5, 0.35));
+      score = score / tagCountPenalty;
+
+      // Favor reasonably accessible problems slightly (avoid extremely niche 10% AC problems unless Hard)
+      if (p.acRate !== null && p.acRate >= 35 && p.acRate <= 75) {
+        score *= 1.08;
+      }
+    } else {
+      score = 1;
+    }
+
+    // Add gentle deterministic shuffle jitter so "Shuffle" yields varied blind picks
+    score *= 0.75 + rng() * 0.55;
+    candidates.push({ problem: p, score, matchedTopics });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+
+  // Pick top N while preferring diversity across distinct weak topics (silently!)
+  const pool = candidates.slice(0, Math.min(80, candidates.length));
+  const picked: ScoredCandidate[] = [];
+  const coveredTopics = new Set<string>();
+
+  for (const cand of pool) {
+    if (picked.length >= count) break;
+    const introducesNewTopic = cand.matchedTopics.some(
+      (t) => !coveredTopics.has(t)
+    );
+    if (introducesNewTopic || picked.length === 0 || !hasWeakTopics) {
+      picked.push(cand);
+      for (const t of cand.matchedTopics) coveredTopics.add(t);
+    }
+  }
+
+  // Fill any remaining slots if needed
+  for (const cand of pool) {
+    if (picked.length >= count) break;
+    if (!picked.some((x) => x.problem.frontendId === cand.problem.frontendId)) {
+      picked.push(cand);
+    }
+  }
+
+  // Strip ALL topics and match metadata before returning to client
+  return picked.map(({ problem }) => ({
+    frontendId: problem.frontendId,
+    title: problem.title,
+    titleSlug: problem.titleSlug,
+    difficulty: problem.difficulty,
+    isPaidOnly: problem.isPaidOnly,
+    isRetry: false,
+  }));
+}
+
+export function buildCoachSummary(
+  topicNeeds: TopicNeed[],
+  mediumGoalMins: number,
+  attempts: Attempt[],
+  recCount: number
+): {
+  summary: string;
+  counts: CoachReport["counts"];
+} {
+  const goalSecs = Math.max(60, mediumGoalMins * 60);
+  const unsolvedAttempts = attempts.filter((a) => !a.solved).length;
+  const overGoalSolvedAttempts = attempts.filter(
+    (a) => a.solved && a.durationSeconds > goalSecs
+  ).length;
+  const withinGoalSolvedAttempts = attempts.filter(
+    (a) => a.solved && a.durationSeconds <= goalSecs
+  ).length;
+
+  const critical = topicNeeds.filter((t) => t.urgency === "critical");
+  const needsPractice = topicNeeds.filter((t) => t.urgency === "needs_practice");
+  const solid = topicNeeds.filter((t) => t.urgency === "solid");
+
+  let summary: string;
+  if (attempts.length === 0) {
+    summary = `Log your first attempt to let the coach spot weak topics against your ${mediumGoalMins}m target and queue blind questions.`;
+  } else if (critical.length > 0) {
+    const topNames = critical
+      .slice(0, 3)
+      .map((t) => t.topic)
+      .join(", ");
+    const overPart =
+      overGoalSolvedAttempts > 0
+        ? ` and ${overGoalSolvedAttempts} solved over your ${mediumGoalMins}m goal`
+        : "";
+    summary = `You definitely need practice on ${topNames} — you have ${unsolvedAttempts} unsolved attempt${unsolvedAttempts === 1 ? "" : "s"}${overPart}. I queued ${recCount} blind question${recCount === 1 ? "" : "s"} below with topics hidden so you can practice cold pattern recognition.`;
+  } else if (needsPractice.length > 0) {
+    const topNames = needsPractice
+      .slice(0, 3)
+      .map((t) => t.topic)
+      .join(", ");
+    summary = `You're solving your problems, but slower than your ${mediumGoalMins}m goal on ${topNames}. I picked ${recCount} blind question${recCount === 1 ? "" : "s"} to help tighten your speed without spoiling the topic.`;
+  } else {
+    summary = `Strong run — everything logged so far was solved within your ${mediumGoalMins}m goal! Here ${recCount === 1 ? "is" : "are"} ${recCount} fresh blind pick${recCount === 1 ? "" : "s"} to keep sharp.`;
+  }
+
+  return {
+    summary,
+    counts: {
+      criticalTopics: critical.length,
+      needsPracticeTopics: needsPractice.length,
+      solidTopics: solid.length,
+      unsolvedAttempts,
+      overGoalSolvedAttempts,
+      withinGoalSolvedAttempts,
+    },
+  };
+}
+
+/**
+ * Optional local small-LLM narration via Ollama (e.g. llama3.2:1b / qwen2.5:1.5b).
+ * IMPORTANT: Never sends recommended question titles/topics to avoid spoilers.
+ */
+export async function tryOllamaNarration(params: {
+  ollamaUrl: string;
+  model: string;
+  mediumGoalMins: number;
+  topicNeeds: TopicNeed[];
+  counts: CoachReport["counts"];
+  recCount: number;
+}): Promise<string | null> {
+  const { ollamaUrl, model, mediumGoalMins, topicNeeds, counts, recCount } = params;
+  const topWeak = topicNeeds
+    .filter((t) => t.urgency !== "solid")
+    .slice(0, 6)
+    .map(
+      (t) =>
+        `- ${t.topic}: ${t.unsolvedCount} unsolved, ${t.overGoalCount} solved >${mediumGoalMins}m, ${t.withinGoalCount} solved <=${mediumGoalMins}m (avg ${t.avgMins}m)`
+    )
+    .join("\n");
+
+  const prompt = `You are a concise LeetCode practice coach. Write 2-3 punchy sentences summarizing which topics need practice based on the user's ${mediumGoalMins}-minute target.
+Rules:
+- Unsolved attempts mean they definitely need practice on those topics.
+- Solved slower than ${mediumGoalMins} minutes means they need speed practice on those topics.
+- End by noting you picked ${recCount} blind recommended questions below (do NOT mention any specific problem names or reveal which topic matches which question).
+
+Stats: ${counts.unsolvedAttempts} unsolved, ${counts.overGoalSolvedAttempts} solved over ${mediumGoalMins}m, ${counts.withinGoalSolvedAttempts} solved within ${mediumGoalMins}m.
+Weak topics:
+${topWeak || "None — all solved within goal!"}`;
+
+  try {
+    const endpoint = `${ollamaUrl.replace(/\/$/, "")}/api/generate`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        prompt,
+        stream: false,
+        options: { temperature: 0.4, num_predict: 140 },
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { response?: string };
+    const text = data.response?.trim();
+    return text ? text : null;
+  } catch {
+    return null;
+  }
+}
