@@ -29,6 +29,7 @@ import {
 import { computeOverallSummary } from "@/lib/stats";
 import { buildWeeklySummaries } from "@/lib/weekly";
 import { TimeByDifficultyChart } from "@/components/TimeByDifficultyChart";
+import { ProgressCard } from "@/components/ProgressCard";
 import { DifficultyBreakdownChart } from "@/components/DifficultyBreakdownChart";
 import { BreakdownTable } from "@/components/BreakdownTable";
 import { AttemptsTable } from "@/components/AttemptsTable";
@@ -382,6 +383,12 @@ export function TrackerApp({
                 </div>
               </div>
             </section>
+
+            <ProgressCard
+              attempts={attempts}
+              settings={settings}
+              onSelectAttempt={handleOpenEdit}
+            />
 
             {/* Quick Weekly + Coach Callouts */}
             <section className="grid gap-4 md:grid-cols-2">
