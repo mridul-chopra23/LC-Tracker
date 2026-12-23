@@ -20,7 +20,7 @@ import { DifficultyBadge } from "@/components/DifficultyBadge";
 
 interface CoachViewProps {
   mediumGoalMins: number;
-  /** e.g. "Gold II" */
+  /** e.g. "Gold 2" */
   rankLabel: string;
   refreshToken: number;
   onStartBlindAttempt: (rec: BlindRecommendation) => void;

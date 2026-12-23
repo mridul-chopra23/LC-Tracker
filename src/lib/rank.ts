@@ -13,9 +13,9 @@ export const TIERS = [
   { name: "Conqueror", floor: 6000, loss: 16, color: "#ff9f5a" },
 ] as const;
 
-/** Tiers below this one are split into divisions III, II and I. */
+/** Tiers below this one are split into divisions 1, 2 and 3, climbing upwards. */
 const FIRST_TIER_WITHOUT_DIVISIONS = 6;
-const DIVISIONS = ["III", "II", "I"];
+const DIVISIONS = ["1", "2", "3"];
 
 export const SOLVE_POINTS: Record<Level, number> = { 1: 12, 2: 20, 3: 28, 4: 38, 5: 50 };
 /** Used when a question's level is unknown. */
@@ -35,7 +35,7 @@ export const STREAK_BONUS = 5;
 export interface RankPosition {
   points: number;
   tier: number;
-  /** e.g. "Gold II" */
+  /** e.g. "Gold 2" */
   label: string;
   color: string;
   /** Start of the current step, and of the next one (null at the very top). */
