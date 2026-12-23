@@ -87,6 +87,8 @@ const SCHEMA = [
     topics TEXT NOT NULL DEFAULT '[]',
     ac_rate REAL,
     is_paid_only INTEGER NOT NULL DEFAULT 0,
+    accepted_count INTEGER,
+    submission_count INTEGER,
     synced_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_problems_difficulty ON problems(difficulty)`,
@@ -164,11 +166,13 @@ async function initSchema(db: Db) {
     ["users", "email", "TEXT"],
     ["users", "avatar_url", "TEXT"],
     ["sync_logs", "total_count", "INTEGER NOT NULL DEFAULT 0"],
+    ["problems", "accepted_count", "INTEGER"],
+    ["problems", "submission_count", "INTEGER"],
   ];
   const columns = await db.all(`
     SELECT m.name AS tbl, c.name AS col
     FROM sqlite_master m, pragma_table_info(m.name) c
-    WHERE m.type = 'table' AND m.name IN ('attempts', 'users', 'sync_logs')
+    WHERE m.type = 'table' AND m.name IN ('attempts', 'users', 'sync_logs', 'problems')
   `);
   const present = new Set(columns.map((r) => `${r.tbl}.${r.col}`));
   for (const [table, column, type] of added) {

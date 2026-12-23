@@ -25,6 +25,7 @@ const QUERY = `
         difficulty
         acRate
         isPaidOnly
+        stats
         topicTags { name }
       }
     }
@@ -71,6 +72,8 @@ async function main() {
       topics TEXT NOT NULL DEFAULT '[]',
       ac_rate REAL,
       is_paid_only INTEGER NOT NULL DEFAULT 0,
+      accepted_count INTEGER,
+      submission_count INTEGER,
       synced_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_problems_difficulty ON problems(difficulty);
@@ -90,9 +93,16 @@ async function main() {
     );
   `);
 
+  const { rows: problemColumns } = await db.execute("SELECT name FROM pragma_table_info('problems')");
+  for (const column of ["accepted_count", "submission_count"]) {
+    if (!problemColumns.some((c) => c.name === column)) {
+      await db.execute(`ALTER TABLE problems ADD COLUMN ${column} INTEGER`);
+    }
+  }
+
   const upsertSql = `
-    INSERT INTO problems (frontend_id, title, title_slug, difficulty, topics, ac_rate, is_paid_only, synced_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO problems (frontend_id, title, title_slug, difficulty, topics, ac_rate, is_paid_only, accepted_count, submission_count, synced_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(frontend_id) DO UPDATE SET
       title = excluded.title,
       title_slug = excluded.title_slug,
@@ -100,6 +110,8 @@ async function main() {
       topics = excluded.topics,
       ac_rate = excluded.ac_rate,
       is_paid_only = excluded.is_paid_only,
+      accepted_count = excluded.accepted_count,
+      submission_count = excluded.submission_count,
       synced_at = excluded.synced_at
   `;
 
@@ -127,6 +139,7 @@ async function main() {
         if (!Number.isInteger(id) || id <= 0) continue;
         if (!["Easy", "Medium", "Hard"].includes(q.difficulty)) continue;
         const topics = (q.topicTags ?? []).map((t) => t.name.trim()).filter(Boolean);
+        const stats = JSON.parse(q.stats || "{}");
         const acRate =
           typeof q.acRate === "number" ? Math.round(q.acRate * 10) / 10 : null;
         statements.push({
@@ -139,6 +152,8 @@ async function main() {
             JSON.stringify(topics),
             acRate,
             q.isPaidOnly ? 1 : 0,
+            stats.totalAcceptedRaw ?? null,
+            stats.totalSubmissionRaw ?? null,
             ts,
           ],
         });

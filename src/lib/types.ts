@@ -74,6 +74,9 @@ export interface QuestionBankItem {
   difficulty: Difficulty;
   isPaidOnly: boolean;
   acRate: number | null;
+  /** Accepted and total submissions on LeetCode; null until the next sync. */
+  acceptedCount: number | null;
+  submissionCount: number | null;
   topics: string[];
   syncedAt: string;
 }

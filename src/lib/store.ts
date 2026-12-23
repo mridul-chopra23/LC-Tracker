@@ -61,6 +61,8 @@ function rowToProblem(row: Record<string, unknown>): QuestionBankItem {
     isPaidOnly: Number(row.is_paid_only) === 1,
     acRate:
       row.ac_rate === null || row.ac_rate === undefined ? null : Number(row.ac_rate),
+    acceptedCount: row.accepted_count == null ? null : Number(row.accepted_count),
+    submissionCount: row.submission_count == null ? null : Number(row.submission_count),
     topics: parseJsonArray(row.topics),
     syncedAt: String(row.synced_at),
   };
@@ -438,8 +440,9 @@ export async function upsertProblems(items: QuestionBankItem[]): Promise<number>
     items.map((p) => ({
       sql: `
         INSERT INTO problems (
-          frontend_id, title, title_slug, difficulty, topics, ac_rate, is_paid_only, synced_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          frontend_id, title, title_slug, difficulty, topics, ac_rate, is_paid_only,
+          accepted_count, submission_count, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(frontend_id) DO UPDATE SET
           title = excluded.title,
           title_slug = excluded.title_slug,
@@ -447,6 +450,8 @@ export async function upsertProblems(items: QuestionBankItem[]): Promise<number>
           topics = excluded.topics,
           ac_rate = excluded.ac_rate,
           is_paid_only = excluded.is_paid_only,
+          accepted_count = COALESCE(excluded.accepted_count, accepted_count),
+          submission_count = COALESCE(excluded.submission_count, submission_count),
           synced_at = excluded.synced_at
       `,
       args: [
@@ -457,11 +462,20 @@ export async function upsertProblems(items: QuestionBankItem[]): Promise<number>
         JSON.stringify(p.topics),
         p.acRate,
         p.isPaidOnly ? 1 : 0,
+        p.acceptedCount,
+        p.submissionCount,
         p.syncedAt,
       ],
     }))
   );
   return items.length;
+}
+
+/** The whole question bank, for the coach to choose from. */
+export async function listAllProblems(): Promise<QuestionBankItem[]> {
+  const db = await getDb();
+  const rows = await db.all("SELECT * FROM problems ORDER BY frontend_id ASC");
+  return rows.map(rowToProblem);
 }
 
 const HAS_ATTEMPT_SQL =

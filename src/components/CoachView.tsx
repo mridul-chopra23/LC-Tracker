@@ -182,7 +182,7 @@ export function CoachView({
               Blind Recommended Questions
             </h3>
             <p className="text-xs text-[#7d8597]">
-              Chosen from your weak areas — topics stay hidden so you go in completely blind.
+              Chosen from your weak areas, leaving out well-known questions that over 100K people have solved. Topics stay hidden.
             </p>
           </div>
 

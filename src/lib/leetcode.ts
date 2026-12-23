@@ -34,6 +34,7 @@ const QUESTION_LIST_QUERY = `
         difficulty
         acRate
         isPaidOnly
+        stats
         topicTags {
           name
         }
@@ -49,7 +50,25 @@ interface RawLcQuestion {
   difficulty: string;
   acRate?: number | null;
   isPaidOnly?: boolean;
+  /** JSON text, e.g. {"totalAcceptedRaw": 165217, "totalSubmissionRaw": 240400, ...} */
+  stats?: string | null;
   topicTags?: { name: string }[];
+}
+
+function parseSubmissionStats(stats: string | null | undefined) {
+  let accepted: unknown;
+  let submissions: unknown;
+  try {
+    const parsed = JSON.parse(stats ?? "{}");
+    accepted = parsed?.totalAcceptedRaw;
+    submissions = parsed?.totalSubmissionRaw;
+  } catch {
+    // Leave both unknown if LeetCode changes the format.
+  }
+  return {
+    acceptedCount: Number.isInteger(accepted) ? (accepted as number) : null,
+    submissionCount: Number.isInteger(submissions) ? (submissions as number) : null,
+  };
 }
 
 function normalizeQuestion(raw: RawLcQuestion, syncedAt: string): QuestionBankItem | null {
@@ -67,6 +86,7 @@ function normalizeQuestion(raw: RawLcQuestion, syncedAt: string): QuestionBankIt
       typeof raw.acRate === "number" && Number.isFinite(raw.acRate)
         ? Math.round(raw.acRate * 10) / 10
         : null,
+    ...parseSubmissionStats(raw.stats),
     topics: Array.isArray(raw.topicTags)
       ? raw.topicTags.map((t) => t.name.trim()).filter(Boolean)
       : [],

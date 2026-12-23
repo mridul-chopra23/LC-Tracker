@@ -29,6 +29,11 @@ import { DifficultyBadge } from "@/components/DifficultyBadge";
 import { LevelBadge } from "@/components/LevelBadge";
 import { estimateLevel } from "@/lib/level";
 
+const COMPACT_NUMBER = new Intl.NumberFormat("en", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
 interface QuestionBankViewProps {
   onLogProblem: (problem: QuestionBankItem) => void;
   onSyncComplete: () => Promise<void>;
@@ -344,7 +349,7 @@ export function QuestionBankView({
                 <th className="px-4 py-3">Difficulty</th>
                 <th className="px-4 py-3">Level</th>
                 <th className="px-4 py-3">Topics</th>
-                <th className="px-4 py-3 text-right">AC %</th>
+                <th className="px-4 py-3 text-right">Accepted</th>
                 <th className="px-4 py-3 text-right">Action</th>
               </tr>
             </thead>
@@ -449,6 +454,15 @@ export function QuestionBankView({
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right font-mono text-[#aeb5c5] tabular-nums">
                         {p.acRate !== null ? `${p.acRate.toFixed(1)}%` : "—"}
+                        {p.acceptedCount !== null && p.submissionCount !== null && (
+                          <div
+                            className="text-[10px] text-[#6d7486]"
+                            title={`${p.acceptedCount.toLocaleString()} accepted of ${p.submissionCount.toLocaleString()} submissions`}
+                          >
+                            {COMPACT_NUMBER.format(p.acceptedCount)} /{" "}
+                            {COMPACT_NUMBER.format(p.submissionCount)}
+                          </div>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">
                         <button

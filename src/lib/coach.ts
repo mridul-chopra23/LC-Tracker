@@ -114,8 +114,27 @@ function seededRandom(seed: number): () => number {
   };
 }
 
+/** Questions solved by this many people are well known, so they make poor blind practice. */
+export const WELL_KNOWN_ACCEPTED = 100_000;
+/** Below this, a question is obscure enough that popularity doesn't matter. */
+const LITTLE_KNOWN_ACCEPTED = 10_000;
+
+export function isWellKnown(p: QuestionBankItem): boolean {
+  return p.acceptedCount !== null && p.acceptedCount >= WELL_KNOWN_ACCEPTED;
+}
+
+/** 1 for little-known questions, falling to 0.5 as they near the well-known cut-off. */
+function freshnessFactor(p: QuestionBankItem): number {
+  if (p.acceptedCount === null || p.acceptedCount <= LITTLE_KNOWN_ACCEPTED) return 1;
+  const position =
+    Math.log(p.acceptedCount / LITTLE_KNOWN_ACCEPTED) /
+    Math.log(WELL_KNOWN_ACCEPTED / LITTLE_KNOWN_ACCEPTED);
+  return 1 - 0.5 * Math.min(1, position);
+}
+
 /**
  * Picks unattempted questions from the Question Bank weighted by weak-topic overlap.
+ * Leaves out well-known questions, and prefers ones fewer people have solved.
  * Strips ALL topics & match reasons before returning so practice stays 100% blind.
  */
 export function pickBlindRecommendations(params: {
@@ -166,6 +185,7 @@ export function pickBlindRecommendations(params: {
     if (attemptedIds.has(p.frontendId)) continue;
     if (excludeIds.has(p.frontendId)) continue;
     if (!includePaid && p.isPaidOnly) continue;
+    if (isWellKnown(p)) continue;
     if (difficulty !== "All" && p.difficulty !== difficulty) continue;
 
     // Filter out super-obscure very low acceptance outliers if no preference, keep broad pool
@@ -193,13 +213,15 @@ export function pickBlindRecommendations(params: {
       const tagCountPenalty = Math.max(1, Math.pow(p.topics.length / 2.5, 0.35));
       score = score / tagCountPenalty;
 
-      // Favor reasonably accessible problems slightly (avoid extremely niche 10% AC problems unless Hard)
-      if (p.acRate !== null && p.acRate >= 35 && p.acRate <= 75) {
+      // Favor a fair challenge: not extremely niche, and not solved by nearly everyone who tries
+      if (p.acRate !== null && p.acRate >= 35 && p.acRate <= 65) {
         score *= 1.08;
       }
     } else {
       score = 1;
     }
+
+    score *= freshnessFactor(p);
 
     // Add gentle deterministic shuffle jitter so "Shuffle" yields varied blind picks
     score *= 0.75 + rng() * 0.55;

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { getSettings, listAttempts, searchProblems } from "@/lib/store";
+import { getSettings, listAllProblems, listAttempts } from "@/lib/store";
 import {
   analyzeTopicNeeds,
   buildCoachSummary,
@@ -43,14 +43,12 @@ export async function GET(request: Request) {
       process.env.OLLAMA_MODEL ||
       "llama3.2:1b";
 
-    const [attempts, settings] = await Promise.all([
+    const [attempts, settings, allProblems] = await Promise.all([
       listAttempts(user.id),
       getSettings(user.id),
+      listAllProblems(),
     ]);
     const topicNeeds = analyzeTopicNeeds(attempts, settings.mediumGoalMins);
-
-    // Load question bank (fast — ~4k rows) for blind recommendation scoring
-    const { problems: allProblems } = await searchProblems({ limit: 10000, offset: 0 });
     const recommendations = pickBlindRecommendations({
       allProblems,
       attempts,
