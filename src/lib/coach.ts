@@ -1,4 +1,6 @@
 import { secondsToMinutes } from "@/lib/duration";
+import { estimateLevel, type Level } from "@/lib/level";
+import { FALLBACK_LEVEL } from "@/lib/rank";
 import type {
   Attempt,
   BlindRecommendation,
@@ -115,7 +117,7 @@ function seededRandom(seed: number): () => number {
 }
 
 /** Questions solved by this many people are well known, so they make poor blind practice. */
-export const WELL_KNOWN_ACCEPTED = 100_000;
+export const WELL_KNOWN_ACCEPTED = 500_000;
 /** Below this, a question is obscure enough that popularity doesn't matter. */
 const LITTLE_KNOWN_ACCEPTED = 10_000;
 
@@ -133,7 +135,40 @@ function freshnessFactor(p: QuestionBankItem): number {
 }
 
 /**
- * Picks unattempted questions from the Question Bank weighted by weak-topic overlap.
+ * Share of picks from each question level, per rank tier from Bronze to Conqueror:
+ * mostly the tier's own level, with some revision below it and a stretch above.
+ */
+const TIER_LEVEL_MIX: Partial<Record<Level, number>>[] = [
+  { 1: 0.65, 2: 0.35 },
+  { 1: 0.2, 2: 0.55, 3: 0.25 },
+  { 2: 0.4, 3: 0.6 },
+  { 2: 0.15, 3: 0.55, 4: 0.3 },
+  { 3: 0.45, 4: 0.55 },
+  { 3: 0.2, 4: 0.55, 5: 0.25 },
+  { 4: 0.5, 5: 0.5 },
+  { 4: 0.25, 5: 0.75 },
+];
+
+/** Draws a level from the tier's mix, or the nearest one that has questions. */
+function drawLevel(available: Level[], tier: number, roll: number): Level {
+  const mix = TIER_LEVEL_MIX[tier];
+  const suited = available.filter((l) => mix[l] !== undefined);
+  if (suited.length === 0) {
+    const offBy = (l: Level) =>
+      Math.min(...Object.keys(mix).map((m) => Math.abs(Number(m) - l)));
+    return available.reduce((best, l) => (offBy(l) < offBy(best) ? l : best));
+  }
+  let left = roll * suited.reduce((sum, l) => sum + mix[l]!, 0);
+  for (const l of suited) {
+    left -= mix[l]!;
+    if (left < 0) return l;
+  }
+  return suited[suited.length - 1];
+}
+
+/**
+ * Picks unattempted questions from the Question Bank weighted by weak-topic overlap,
+ * at a level that suits the user's rank.
  * Leaves out well-known questions, and prefers ones fewer people have solved.
  * Strips ALL topics & match reasons before returning so practice stays 100% blind.
  */
@@ -141,6 +176,8 @@ export function pickBlindRecommendations(params: {
   allProblems: QuestionBankItem[];
   attempts: Attempt[];
   topicNeeds: TopicNeed[];
+  /** The user's rank tier, an index into TIERS. */
+  tier: number;
   count: number;
   difficulty: "All" | Difficulty;
   includePaid: boolean;
@@ -151,6 +188,7 @@ export function pickBlindRecommendations(params: {
     allProblems,
     attempts,
     topicNeeds,
+    tier,
     count,
     difficulty,
     includePaid,
@@ -202,13 +240,6 @@ export function pickBlindRecommendations(params: {
       }
       if (score <= 0) continue;
 
-      // Slight boost for Medium when user hasn't picked a difficulty filter (matches medium goal focus)
-      if (difficulty === "All") {
-        if (p.difficulty === "Medium") score *= 1.15;
-        else if (p.difficulty === "Easy") score *= 0.92;
-        else score *= 0.85;
-      }
-
       // Normalize slightly so 8-tag problems don't dominate over focused 2-3 tag problems
       const tagCountPenalty = Math.max(1, Math.pow(p.topics.length / 2.5, 0.35));
       score = score / tagCountPenalty;
@@ -230,28 +261,29 @@ export function pickBlindRecommendations(params: {
 
   candidates.sort((a, b) => b.score - a.score);
 
-  // Pick top N while preferring diversity across distinct weak topics (silently!)
-  const pool = candidates.slice(0, Math.min(80, candidates.length));
-  const picked: ScoredCandidate[] = [];
-  const coveredTopics = new Set<string>();
-
-  for (const cand of pool) {
-    if (picked.length >= count) break;
-    const introducesNewTopic = cand.matchedTopics.some(
-      (t) => !coveredTopics.has(t)
-    );
-    if (introducesNewTopic || picked.length === 0 || !hasWeakTopics) {
-      picked.push(cand);
-      for (const t of cand.matchedTopics) coveredTopics.add(t);
-    }
+  const byLevel = new Map<Level, ScoredCandidate[]>();
+  for (const cand of candidates) {
+    const { difficulty: d, acRate } = cand.problem;
+    const level = estimateLevel(d, acRate) ?? FALLBACK_LEVEL[d];
+    const pool = byLevel.get(level);
+    if (pool) pool.push(cand);
+    else byLevel.set(level, [cand]);
   }
 
-  // Fill any remaining slots if needed
-  for (const cand of pool) {
-    if (picked.length >= count) break;
-    if (!picked.some((x) => x.problem.frontendId === cand.problem.frontendId)) {
-      picked.push(cand);
-    }
+  // Each pick draws a level that suits the rank, then takes the best match at that
+  // level, preferring one that covers a new weak topic (silently!)
+  const picked: ScoredCandidate[] = [];
+  const coveredTopics = new Set<string>();
+  while (picked.length < count && byLevel.size > 0) {
+    const level = drawLevel([...byLevel.keys()].sort(), tier, rng());
+    const pool = byLevel.get(level)!;
+    const fresh = pool
+      .slice(0, 80)
+      .findIndex((c) => c.matchedTopics.some((t) => !coveredTopics.has(t)));
+    const [cand] = pool.splice(Math.max(0, fresh), 1);
+    if (pool.length === 0) byLevel.delete(level);
+    picked.push(cand);
+    for (const t of cand.matchedTopics) coveredTopics.add(t);
   }
 
   // Strip ALL topics and match metadata before returning to client

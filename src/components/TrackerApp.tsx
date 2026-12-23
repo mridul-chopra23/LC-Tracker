@@ -28,8 +28,12 @@ import {
 } from "@/lib/types";
 import { computeOverallSummary } from "@/lib/stats";
 import { buildWeeklySummaries } from "@/lib/weekly";
+import { computeRank, formatChange, type RankPosition } from "@/lib/rank";
 import { TimeByDifficultyChart } from "@/components/TimeByDifficultyChart";
 import { ProgressCard } from "@/components/ProgressCard";
+import { RankCard } from "@/components/RankCard";
+import { RankEmblem } from "@/components/RankEmblem";
+import { RankUpDialog } from "@/components/RankUpDialog";
 import { DifficultyBreakdownChart } from "@/components/DifficultyBreakdownChart";
 import { BreakdownTable } from "@/components/BreakdownTable";
 import { AttemptsTable } from "@/components/AttemptsTable";
@@ -67,6 +71,7 @@ export function TrackerApp({
   const [blindPrefill, setBlindPrefill] = useState<BlindRecommendation | null>(null);
   const [coachRefreshToken, setCoachRefreshToken] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [rankUp, setRankUp] = useState<RankPosition | null>(null);
 
   const triedProblems = useMemo(() => {
     const tried = new Map<number, "attempted" | "solved">();
@@ -86,6 +91,16 @@ export function TrackerApp({
   };
 
   const summary = useMemo(() => computeOverallSummary(attempts), [attempts]);
+  const rank = useMemo(() => computeRank(attempts), [attempts]);
+
+  /** Tells the user what a saved change did to their points, and celebrates a rank-up. */
+  const announce = (msg: string, next: Attempt[]) => {
+    const after = computeRank(next);
+    const change = after.points - rank.points;
+    notify(change === 0 ? msg : `${msg} · ${formatChange(change)} pts`);
+    // Compare with the best rank so far, so winning back a lost division isn't celebrated again.
+    if (after.stepStart > rank.peak.stepStart) setRankUp(after);
+  };
   const latestWeek = useMemo(() => {
     const weeks = buildWeeklySummaries(attempts);
     return weeks.length > 0 ? weeks[weeks.length - 1] : null;
@@ -139,7 +154,7 @@ export function TrackerApp({
       const { attempt } = (await res.json()) as { attempt: Attempt };
       setAttempts((prev) => prev.map((a) => (a.id === id ? attempt : a)));
       setCoachRefreshToken((t) => t + 1);
-      notify("Attempt updated");
+      announce("Attempt updated", attempts.map((a) => (a.id === id ? attempt : a)));
     } else {
       const res = await fetch("/api/attempts", {
         method: "POST",
@@ -150,7 +165,7 @@ export function TrackerApp({
       const { attempt } = (await res.json()) as { attempt: Attempt };
       setAttempts((prev) => [...prev, attempt]);
       setCoachRefreshToken((t) => t + 1);
-      notify("Attempt logged");
+      announce("Attempt logged", [...attempts, attempt]);
     }
   };
 
@@ -173,6 +188,10 @@ export function TrackerApp({
       notify("Failed to update status");
       return;
     }
+    announce(
+      nextSolved ? "Marked solved" : "Marked unsolved",
+      attempts.map((a) => (a.id === attempt.id ? { ...a, solved: nextSolved } : a))
+    );
     setCoachRefreshToken((t) => t + 1);
   };
 
@@ -290,6 +309,17 @@ export function TrackerApp({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => setActiveTab("overview")}
+              title={`${rank.label}, ${rank.points} pts`}
+              aria-label={`Your rank: ${rank.label}`}
+              className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-semibold transition hover:bg-[#13161e]"
+              style={{ color: rank.color }}
+            >
+              <RankEmblem tier={rank.tier} size={22} />
+              <span className="hidden whitespace-nowrap lg:inline">{rank.label}</span>
+            </button>
+            <button
+              type="button"
               onClick={handleOpenAdd}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#7dd8a3] px-3.5 py-2 text-xs font-semibold text-[#0d1117] transition hover:bg-[#95e2b5]"
             >
@@ -393,6 +423,8 @@ export function TrackerApp({
                 </div>
               </div>
             </section>
+
+            <RankCard rank={rank} onSelectAttempt={handleOpenEdit} />
 
             <ProgressCard
               attempts={attempts}
@@ -528,6 +560,7 @@ export function TrackerApp({
         {activeTab === "coach" && (
           <CoachView
             mediumGoalMins={settings.mediumGoalMins}
+            rankLabel={rank.label}
             refreshToken={coachRefreshToken}
             onStartBlindAttempt={handleStartBlindAttempt}
           />
@@ -560,6 +593,8 @@ export function TrackerApp({
         onClose={() => setModalOpen(false)}
         onSave={handleSaveAttempt}
       />
+
+      <RankUpDialog rank={rankUp} onClose={() => setRankUp(null)} />
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 rounded-lg border border-[#2f3647] bg-[#1a1f2b] px-4 py-2.5 text-xs font-medium text-white shadow-2xl">

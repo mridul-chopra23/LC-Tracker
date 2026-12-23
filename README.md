@@ -9,6 +9,7 @@ A clean, dark-mode LeetCode practice tracker built with **Next.js (App Router)**
   - **Time by Difficulty** chart (scatter + optional trend lines) with editable horizontal goal lines (`Easy: 10m`, `Medium: 25m`, `Hard: 40m`) and Y-axis cap (`120m`). Filled dots = solved, hollow rings = unsolved.
   - **Difficulty Breakdown** donut chart with counts and proportions
   - **Breakdown Summary** table (`Count`, `Proportion`, `Success rate`, `Avg time`)
+  - **Rank**: points for each solve, climbing from Bronze to Conqueror (rules in `src/lib/rank.ts`)
 - **Attempts Log**
   - Seeded with all 19 attempts from `Mridul LC.xlsx`
   - Built-in **Stopwatch** inside the Log Attempt modal

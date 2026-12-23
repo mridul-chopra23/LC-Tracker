@@ -20,12 +20,15 @@ import { DifficultyBadge } from "@/components/DifficultyBadge";
 
 interface CoachViewProps {
   mediumGoalMins: number;
+  /** e.g. "Gold II" */
+  rankLabel: string;
   refreshToken: number;
   onStartBlindAttempt: (rec: BlindRecommendation) => void;
 }
 
 export function CoachView({
   mediumGoalMins,
+  rankLabel,
   refreshToken,
   onStartBlindAttempt,
 }: CoachViewProps) {
@@ -182,7 +185,7 @@ export function CoachView({
               Blind Recommended Questions
             </h3>
             <p className="text-xs text-[#7d8597]">
-              Chosen from your weak areas, leaving out well-known questions that over 100K people have solved. Topics stay hidden.
+              Chosen from your weak areas and matched to your rank ({rankLabel}), leaving out well-known questions that over 500K people have solved. Topics stay hidden.
             </p>
           </div>
 

@@ -7,6 +7,7 @@ import {
   pickBlindRecommendations,
   tryOllamaNarration,
 } from "@/lib/coach";
+import { computeRank } from "@/lib/rank";
 import type { CoachReport, Difficulty } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -53,6 +54,7 @@ export async function GET(request: Request) {
       allProblems,
       attempts,
       topicNeeds,
+      tier: computeRank(attempts).tier,
       count,
       difficulty,
       includePaid,
