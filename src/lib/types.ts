@@ -1,3 +1,5 @@
+import type { Level } from "@/lib/level";
+
 export type Difficulty = "Easy" | "Medium" | "Hard";
 
 export interface Attempt {
@@ -15,6 +17,8 @@ export interface Attempt {
   slug: string | null;
   remarks: string;
   solved: boolean;
+  /** Estimated interview level from the question bank; null if the problem isn't in it */
+  level?: Level | null;
   /** Topic tags (auto-filled from Question Bank DB or edited manually) */
   tags: string[];
   createdAt: string;

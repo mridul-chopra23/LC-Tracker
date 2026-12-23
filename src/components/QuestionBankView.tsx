@@ -7,6 +7,7 @@ import {
   Clock,
   Database,
   ExternalLink,
+  EyeOff,
   Loader2,
   Lock,
   Plus,
@@ -22,10 +23,14 @@ import {
 } from "@/lib/types";
 import { getLeetCodeUrl } from "@/lib/duration";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
+import { LevelBadge } from "@/components/LevelBadge";
+import { estimateLevel } from "@/lib/level";
 
 interface QuestionBankViewProps {
   onLogProblem: (problem: QuestionBankItem) => void;
   onSyncComplete: () => Promise<void>;
+  /** Problem numbers the user has logged; levels stay hidden for the rest. */
+  attemptedNumbers: Set<number>;
 }
 
 const PAGE_SIZE = 30;
@@ -33,6 +38,7 @@ const PAGE_SIZE = 30;
 export function QuestionBankView({
   onLogProblem,
   onSyncComplete,
+  attemptedNumbers,
 }: QuestionBankViewProps) {
   const [problems, setProblems] = useState<QuestionBankItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -300,6 +306,7 @@ export function QuestionBankView({
                 <th className="px-4 py-3">#</th>
                 <th className="px-4 py-3">Problem</th>
                 <th className="px-4 py-3">Difficulty</th>
+                <th className="px-4 py-3">Level</th>
                 <th className="px-4 py-3">Topics</th>
                 <th className="px-4 py-3 text-right">AC %</th>
                 <th className="px-4 py-3 text-right">Action</th>
@@ -308,13 +315,13 @@ export function QuestionBankView({
             <tbody className="divide-y divide-[#1d212b]">
               {loading && problems.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-12 text-center text-sm text-[#7d8597]">
+                  <td colSpan={7} className="px-5 py-12 text-center text-sm text-[#7d8597]">
                     Loading question bank...
                   </td>
                 </tr>
               ) : problems.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-12 text-center text-sm text-[#6d7486]">
+                  <td colSpan={7} className="px-5 py-12 text-center text-sm text-[#6d7486]">
                     {stats.totalProblems === 0
                       ? 'Database is empty — click "Sync from LeetCode" above to pull all problems.'
                       : "No problems match your filters."}
@@ -356,6 +363,18 @@ export function QuestionBankView({
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         <DifficultyBadge difficulty={p.difficulty} compact />
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        {attemptedNumbers.has(p.frontendId) ? (
+                          <LevelBadge level={estimateLevel(p.difficulty, p.acRate)} />
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1.5 text-[11px] text-[#6d7486]"
+                            title="Log an attempt to reveal this question's level"
+                          >
+                            <EyeOff className="h-3 w-3" /> Hidden
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-1">

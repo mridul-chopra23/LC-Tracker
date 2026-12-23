@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { createSeedData, DEFAULT_SETTINGS } from "@/data/seed";
 import type { InValue } from "@libsql/client";
 import { getDb, type Statement } from "@/lib/db";
+import { estimateLevel } from "@/lib/level";
 import { parseTitleMeta } from "@/lib/duration";
 import type {
   Attempt,
@@ -44,6 +45,10 @@ function rowToAttempt(row: Record<string, unknown>): Attempt {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
+}
+
+function levelOf(problem: QuestionBankItem | null) {
+  return problem ? estimateLevel(problem.difficulty, problem.acRate) : null;
 }
 
 function rowToProblem(row: Record<string, unknown>): QuestionBankItem {
@@ -108,8 +113,23 @@ function insertAttemptStatement(userId: string, a: Attempt): Statement {
 
 export async function listAttempts(userId: string): Promise<Attempt[]> {
   const db = await getDb();
-  const rows = await db.all("SELECT * FROM attempts WHERE user_id = ? ORDER BY date ASC, created_at ASC", userId);
-  return rows.map(rowToAttempt);
+  const rows = await db.all(
+    `
+      SELECT a.*, p.difficulty AS bank_difficulty, p.ac_rate AS bank_ac_rate
+      FROM attempts a
+      LEFT JOIN problems p ON p.frontend_id = a.problem_number
+      WHERE a.user_id = ?
+      ORDER BY a.date ASC, a.created_at ASC
+    `,
+    userId
+  );
+  return rows.map((row) => ({
+    ...rowToAttempt(row),
+    level:
+      row.bank_difficulty && row.bank_ac_rate !== null
+        ? estimateLevel(row.bank_difficulty as Difficulty, Number(row.bank_ac_rate))
+        : null,
+  }));
 }
 
 export async function getSettings(userId: string): Promise<ChartSettings> {
@@ -181,6 +201,7 @@ export async function createAttempt(
     slug,
     remarks: (input.remarks ?? "").trim(),
     solved: Boolean(input.solved),
+    level: levelOf(bankMatch),
     tags,
     createdAt: now,
     updatedAt: now,
@@ -241,6 +262,7 @@ export async function updateAttempt(
     slug: nextSlug,
     remarks: patch.remarks !== undefined ? patch.remarks.trim() : existing.remarks,
     solved: patch.solved !== undefined ? Boolean(patch.solved) : existing.solved,
+    level: levelOf(bankMatch),
     tags: nextTags,
     updatedAt: new Date().toISOString(),
   };

@@ -18,8 +18,10 @@ import {
   secondsToMinutes,
 } from "@/lib/duration";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
+import { LevelBadge } from "@/components/LevelBadge";
+import { LEVEL_IDS, LEVELS } from "@/lib/level";
 
-type SortKey = "date" | "duration" | "difficulty" | "title" | "solved";
+type SortKey = "date" | "duration" | "difficulty" | "level" | "title" | "solved";
 type SortDir = "asc" | "desc";
 
 const DIFF_RANK: Record<Difficulty, number> = { Easy: 1, Medium: 2, Hard: 3 };
@@ -41,6 +43,7 @@ export function AttemptsTable({
 }: AttemptsTableProps) {
   const [query, setQuery] = useState("");
   const [diffFilter, setDiffFilter] = useState<"All" | Difficulty>("All");
+  const [levelFilter, setLevelFilter] = useState(0);
   const [solvedFilter, setSolvedFilter] = useState<"All" | "Solved" | "Unsolved">("All");
   const [topicFilter, setTopicFilter] = useState<string>("All");
   const [sortKey, setSortKey] = useState<SortKey>("date");
@@ -67,6 +70,7 @@ export function AttemptsTable({
     const q = query.trim().toLowerCase();
     const list = attempts.filter((a) => {
       if (diffFilter !== "All" && a.difficulty !== diffFilter) return false;
+      if (levelFilter && a.level !== levelFilter) return false;
       if (solvedFilter === "Solved" && !a.solved) return false;
       if (solvedFilter === "Unsolved" && a.solved) return false;
       if (topicFilter !== "All" && !(a.tags ?? []).includes(topicFilter)) return false;
@@ -90,6 +94,9 @@ export function AttemptsTable({
         case "difficulty":
           cmp = DIFF_RANK[a.difficulty] - DIFF_RANK[b.difficulty];
           break;
+        case "level":
+          cmp = (a.level ?? 0) - (b.level ?? 0);
+          break;
         case "title":
           cmp = a.title.localeCompare(b.title);
           break;
@@ -99,7 +106,7 @@ export function AttemptsTable({
       }
       return sortDir === "asc" ? cmp : -cmp;
     });
-  }, [attempts, query, diffFilter, solvedFilter, topicFilter, sortKey, sortDir]);
+  }, [attempts, query, diffFilter, levelFilter, solvedFilter, topicFilter, sortKey, sortDir]);
 
   const rows = compact ? filtered.slice(0, 6) : filtered;
 
@@ -119,6 +126,21 @@ export function AttemptsTable({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={levelFilter}
+              onChange={(e) => setLevelFilter(Number(e.target.value))}
+              aria-label="Interview level"
+              title="Estimated from difficulty and acceptance rate"
+              className="rounded-lg border border-[#272c3a] bg-[#0f1218] px-2.5 py-1.5 text-xs text-[#d8dce6] outline-none focus:border-[#7dd8a3]/50"
+            >
+              <option value={0}>All Levels</option>
+              {LEVEL_IDS.map((id) => (
+                <option key={id} value={id}>
+                  L{id} {LEVELS[id].name}
+                </option>
+              ))}
+            </select>
+
             {availableTopics.length > 0 && (
               <select
                 value={topicFilter}
@@ -209,6 +231,15 @@ export function AttemptsTable({
               <th className="px-4 py-3">
                 <button
                   type="button"
+                  onClick={() => handleSort("level")}
+                  className="inline-flex items-center gap-1 hover:text-white"
+                >
+                  Level <ArrowUpDown className="h-3 w-3 opacity-60" />
+                </button>
+              </th>
+              <th className="px-4 py-3">
+                <button
+                  type="button"
                   onClick={() => handleSort("title")}
                   className="inline-flex items-center gap-1 hover:text-white"
                 >
@@ -232,7 +263,7 @@ export function AttemptsTable({
             {rows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={compact ? 6 : 7}
+                  colSpan={compact ? 7 : 8}
                   className="px-5 py-10 text-center text-sm text-[#6d7486]"
                 >
                   No attempts match your filter.
@@ -265,6 +296,9 @@ export function AttemptsTable({
                     </td>
                     <td className="whitespace-nowrap px-4 py-3">
                       <DifficultyBadge difficulty={a.difficulty} compact />
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <LevelBadge level={a.level} />
                     </td>
                     <td className="max-w-sm px-4 py-3">
                       <div className="flex items-center gap-1.5">
