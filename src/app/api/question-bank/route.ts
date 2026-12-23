@@ -7,6 +7,10 @@ import {
   searchProblems,
 } from "@/lib/store";
 import { getCurrentSyncStatus } from "@/lib/leetcode";
+import { DIFFICULTIES } from "@/lib/stats";
+import type { ProblemStatus } from "@/lib/types";
+
+const STATUSES: ProblemStatus[] = ["todo", "attempted", "solved"];
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +22,10 @@ export async function GET(request: Request) {
     }
     const { searchParams } = new URL(request.url);
     const q = searchParams.get("q") ?? undefined;
-    const difficulty = searchParams.get("difficulty") ?? undefined;
+    // Comma-separated, e.g. "Medium,Hard"
+    const requested = (searchParams.get("difficulty") ?? "").split(",");
+    const difficulties = DIFFICULTIES.filter((d) => requested.includes(d));
+    const status = STATUSES.find((s) => s === searchParams.get("status"));
     const topic = searchParams.get("topic") ?? undefined;
     const limit = Number(searchParams.get("limit") ?? "40");
     const offset = Number(searchParams.get("offset") ?? "0");
@@ -27,7 +34,8 @@ export async function GET(request: Request) {
       await Promise.all([
         searchProblems({
           q,
-          difficulty,
+          difficulties,
+          status: status && { userId: user.id, value: status },
           topic,
           limit: Number.isFinite(limit) ? limit : 40,
           offset: Number.isFinite(offset) ? offset : 0,

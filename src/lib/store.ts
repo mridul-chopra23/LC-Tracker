@@ -9,6 +9,7 @@ import type {
   AttemptInput,
   ChartSettings,
   Difficulty,
+  ProblemStatus,
   QuestionBankItem,
   QuestionBankStats,
   StoreData,
@@ -463,9 +464,17 @@ export async function upsertProblems(items: QuestionBankItem[]): Promise<number>
   return items.length;
 }
 
+const HAS_ATTEMPT_SQL =
+  "EXISTS (SELECT 1 FROM attempts a WHERE a.user_id = ? AND a.problem_number = problems.frontend_id)";
+const HAS_SOLVE_SQL =
+  "EXISTS (SELECT 1 FROM attempts a WHERE a.user_id = ? AND a.problem_number = problems.frontend_id AND a.solved = 1)";
+
 export async function searchProblems(params: {
   q?: string;
-  difficulty?: string;
+  /** Matches any of these; empty or omitted means every difficulty. */
+  difficulties?: Difficulty[];
+  /** Only problems with this status for the given user. */
+  status?: { userId: string; value: ProblemStatus };
   topic?: string;
   limit?: number;
   offset?: number;
@@ -486,9 +495,23 @@ export async function searchProblems(params: {
     }
   }
 
-  if (params.difficulty && ["Easy", "Medium", "Hard"].includes(params.difficulty)) {
-    where.push("difficulty = ?");
-    args.push(params.difficulty);
+  if (params.difficulties?.length) {
+    where.push(`difficulty IN (${params.difficulties.map(() => "?").join(", ")})`);
+    args.push(...params.difficulties);
+  }
+
+  if (params.status) {
+    const { userId, value } = params.status;
+    if (value === "todo") {
+      where.push(`NOT ${HAS_ATTEMPT_SQL}`);
+      args.push(userId);
+    } else if (value === "solved") {
+      where.push(HAS_SOLVE_SQL);
+      args.push(userId);
+    } else {
+      where.push(`${HAS_ATTEMPT_SQL} AND NOT ${HAS_SOLVE_SQL}`);
+      args.push(userId, userId);
+    }
   }
 
   if (params.topic && params.topic.trim()) {

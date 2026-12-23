@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CircleDashed,
   Clock,
   Database,
   ExternalLink,
@@ -19,6 +21,7 @@ import {
   Difficulty,
   QuestionBankItem,
   QuestionBankStats,
+  ProblemStatus,
   SyncStatus,
 } from "@/lib/types";
 import { getLeetCodeUrl } from "@/lib/duration";
@@ -29,8 +32,8 @@ import { estimateLevel } from "@/lib/level";
 interface QuestionBankViewProps {
   onLogProblem: (problem: QuestionBankItem) => void;
   onSyncComplete: () => Promise<void>;
-  /** Problem numbers the user has logged; levels stay hidden for the rest. */
-  attemptedNumbers: Set<number>;
+  /** Problems the user has logged. The rest are to do, and their levels stay hidden. */
+  triedProblems: Map<number, "attempted" | "solved">;
 }
 
 const PAGE_SIZE = 30;
@@ -38,7 +41,7 @@ const PAGE_SIZE = 30;
 export function QuestionBankView({
   onLogProblem,
   onSyncComplete,
-  attemptedNumbers,
+  triedProblems,
 }: QuestionBankViewProps) {
   const [problems, setProblems] = useState<QuestionBankItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -63,7 +66,8 @@ export function QuestionBankView({
 
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [difficulty, setDifficulty] = useState<"All" | Difficulty>("All");
+  const [difficulties, setDifficulties] = useState<Difficulty[]>([]);
+  const [status, setStatus] = useState<"All" | ProblemStatus>("All");
   const [topic, setTopic] = useState<string>("All");
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -81,7 +85,8 @@ export function QuestionBankView({
     try {
       const sp = new URLSearchParams();
       if (debouncedQuery.trim()) sp.set("q", debouncedQuery.trim());
-      if (difficulty !== "All") sp.set("difficulty", difficulty);
+      if (difficulties.length > 0) sp.set("difficulty", difficulties.join(","));
+      if (status !== "All") sp.set("status", status);
       if (topic !== "All") sp.set("topic", topic);
       sp.set("limit", String(PAGE_SIZE));
       sp.set("offset", String(page * PAGE_SIZE));
@@ -95,6 +100,11 @@ export function QuestionBankView({
         topics: string[];
         syncStatus: SyncStatus;
       };
+      // Logging an attempt can empty the last page of a status filter.
+      if (data.problems.length === 0 && page > 0) {
+        setPage(0);
+        return;
+      }
       setProblems(data.problems);
       setTotal(data.total);
       setStats(data.stats);
@@ -103,11 +113,12 @@ export function QuestionBankView({
     } finally {
       setLoading(false);
     }
-  }, [debouncedQuery, difficulty, topic, page]);
+  }, [debouncedQuery, difficulties, status, topic, page]);
 
+  // Also reload after an attempt is logged, since that changes problem statuses.
   useEffect(() => {
     void loadBank();
-  }, [loadBank]);
+  }, [loadBank, triedProblems]);
 
   // Poll sync progress while running
   useEffect(() => {
@@ -262,6 +273,21 @@ export function QuestionBankView({
 
           <div className="flex flex-wrap items-center gap-2">
             <select
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value as "All" | ProblemStatus);
+                setPage(0);
+              }}
+              aria-label="Status"
+              className="rounded-lg border border-[#272c3a] bg-[#0f1218] px-2.5 py-1.5 text-xs text-[#d8dce6] outline-none focus:border-[#7dd8a3]/50"
+            >
+              <option value="All">All Statuses</option>
+              <option value="todo">To do</option>
+              <option value="attempted">Attempted, not solved</option>
+              <option value="solved">Solved</option>
+            </select>
+
+            <select
               value={topic}
               onChange={(e) => {
                 setTopic(e.target.value);
@@ -282,12 +308,19 @@ export function QuestionBankView({
                 <button
                   key={d}
                   type="button"
+                  aria-pressed={d === "All" ? difficulties.length === 0 : difficulties.includes(d)}
                   onClick={() => {
-                    setDifficulty(d);
+                    setDifficulties((prev) => {
+                      if (d === "All") return [];
+                      const next = prev.includes(d)
+                        ? prev.filter((x) => x !== d)
+                        : [...prev, d];
+                      return next.length === 3 ? [] : next;
+                    });
                     setPage(0);
                   }}
                   className={`rounded-md px-2.5 py-1 font-medium transition ${
-                    difficulty === d
+                    (d === "All" ? difficulties.length === 0 : difficulties.includes(d))
                       ? "bg-[#1f2431] text-white"
                       : "text-[#7d8597] hover:text-[#d8dce6]"
                   }`}
@@ -303,6 +336,9 @@ export function QuestionBankView({
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-[#232732] bg-[#11141b] text-[11px] font-medium uppercase tracking-wider text-[#7d8597]">
+                <th className="py-3 pl-4">
+                  <span className="sr-only">Status</span>
+                </th>
                 <th className="px-4 py-3">#</th>
                 <th className="px-4 py-3">Problem</th>
                 <th className="px-4 py-3">Difficulty</th>
@@ -315,13 +351,13 @@ export function QuestionBankView({
             <tbody className="divide-y divide-[#1d212b]">
               {loading && problems.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-sm text-[#7d8597]">
+                  <td colSpan={8} className="px-5 py-12 text-center text-sm text-[#7d8597]">
                     Loading question bank...
                   </td>
                 </tr>
               ) : problems.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-sm text-[#6d7486]">
+                  <td colSpan={8} className="px-5 py-12 text-center text-sm text-[#6d7486]">
                     {stats.totalProblems === 0
                       ? 'Database is empty — click "Sync from LeetCode" above to pull all problems.'
                       : "No problems match your filters."}
@@ -330,11 +366,26 @@ export function QuestionBankView({
               ) : (
                 problems.map((p) => {
                   const url = getLeetCodeUrl(p.titleSlug);
+                  const tried = triedProblems.get(p.frontendId);
                   return (
                     <tr
                       key={p.frontendId}
                       className="group transition hover:bg-[#191d27]"
                     >
+                      <td className="w-4 py-3 pl-4">
+                        {tried === "solved" && (
+                          <CheckCircle2
+                            className="h-4 w-4 text-[#7dd8a3]"
+                            aria-label="Solved"
+                          />
+                        )}
+                        {tried === "attempted" && (
+                          <CircleDashed
+                            className="h-4 w-4 text-[#f2c46d]"
+                            aria-label="Attempted, not solved"
+                          />
+                        )}
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3 font-mono text-[#aeb5c5] tabular-nums">
                         {p.frontendId}
                       </td>
@@ -365,7 +416,7 @@ export function QuestionBankView({
                         <DifficultyBadge difficulty={p.difficulty} compact />
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
-                        {attemptedNumbers.has(p.frontendId) ? (
+                        {tried ? (
                           <LevelBadge level={estimateLevel(p.difficulty, p.acRate)} />
                         ) : (
                           <span

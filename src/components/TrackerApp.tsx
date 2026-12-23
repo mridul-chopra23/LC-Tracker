@@ -68,13 +68,15 @@ export function TrackerApp({
   const [coachRefreshToken, setCoachRefreshToken] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
-  const attemptedNumbers = useMemo(
-    () =>
-      new Set(
-        attempts.map((a) => a.problemNumber).filter((n): n is number => n !== null)
-      ),
-    [attempts]
-  );
+  const triedProblems = useMemo(() => {
+    const tried = new Map<number, "attempted" | "solved">();
+    for (const a of attempts) {
+      if (a.problemNumber === null) continue;
+      if (a.solved) tried.set(a.problemNumber, "solved");
+      else if (!tried.has(a.problemNumber)) tried.set(a.problemNumber, "attempted");
+    }
+    return tried;
+  }, [attempts]);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -535,7 +537,7 @@ export function TrackerApp({
           <QuestionBankView
             onLogProblem={handleLogFromBank}
             onSyncComplete={handleRefreshAttempts}
-            attemptedNumbers={attemptedNumbers}
+            triedProblems={triedProblems}
           />
         )}
 

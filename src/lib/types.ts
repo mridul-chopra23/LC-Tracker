@@ -64,6 +64,9 @@ export interface DifficultyStats {
 }
 
 /** Question Bank item cached in SQLite from LeetCode GraphQL */
+/** Where the user stands on a problem: no attempts, tried but never solved, or solved. */
+export type ProblemStatus = "todo" | "attempted" | "solved";
+
 export interface QuestionBankItem {
   frontendId: number;
   title: string;
