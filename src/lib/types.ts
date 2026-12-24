@@ -148,7 +148,6 @@ export interface CoachReport {
   summary: string;
   engine: "builtin" | "ollama";
   ollamaModel: string | null;
-  mediumGoalMins: number;
   generatedAt: string;
   counts: {
     criticalTopics: number;

@@ -1,9 +1,11 @@
 import { secondsToMinutes } from "@/lib/duration";
 import { estimateLevel, type Level } from "@/lib/level";
+import { goalMinsFor } from "@/lib/progress";
 import { FALLBACK_LEVEL } from "@/lib/rank";
 import type {
   Attempt,
   BlindRecommendation,
+  ChartSettings,
   CoachReport,
   CoachUrgency,
   Difficulty,
@@ -11,17 +13,23 @@ import type {
   TopicNeed,
 } from "@/lib/types";
 
+const DIFFICULTIES: Difficulty[] = ["Easy", "Medium", "Hard"];
+
+function goalSecondsFor(attempt: Attempt, settings: ChartSettings): number {
+  return goalMinsFor(attempt.difficulty, settings) * 60;
+}
+
 /**
- * Deterministic scoring rule matching the user's practice goal:
- *  - Unsolved attempt       -> "Definitely needs practice" (+3.0 per topic)
- *  - Solved > mediumGoalMins -> "Needs practice"           (+1.5 per topic, up to +2.2 if very slow)
- *  - Solved <= mediumGoalMins-> "On track"                 (-0.5 relief per topic, floored at 0)
+ * Deterministic scoring rule. Each attempt is held to the goal time for its own
+ * difficulty, so a 25-minute Easy is slow while a 35-minute Hard is on track:
+ *  - Unsolved attempt    -> "Definitely needs practice" (+3.0 per topic)
+ *  - Solved over goal    -> "Needs practice"            (+1.5 per topic, up to +2.2 if very slow)
+ *  - Solved within goal  -> "On track"                  (-0.5 relief per topic, floored at 0)
  */
 export function analyzeTopicNeeds(
   attempts: Attempt[],
-  mediumGoalMins: number
+  settings: ChartSettings
 ): TopicNeed[] {
-  const goalSecs = Math.max(60, mediumGoalMins * 60);
   const buckets = new Map<
     string,
     {
@@ -38,6 +46,7 @@ export function analyzeTopicNeeds(
     const topics = a.tags ?? [];
     if (topics.length === 0) continue;
 
+    const goalSecs = goalSecondsFor(a, settings);
     let delta = 0;
     let isUnsolved = false;
     let isOverGoal = false;
@@ -299,21 +308,28 @@ export function pickBlindRecommendations(params: {
 
 export function buildCoachSummary(
   topicNeeds: TopicNeed[],
-  mediumGoalMins: number,
+  settings: ChartSettings,
   attempts: Attempt[],
   recCount: number
 ): {
   summary: string;
   counts: CoachReport["counts"];
 } {
-  const goalSecs = Math.max(60, mediumGoalMins * 60);
   const unsolvedAttempts = attempts.filter((a) => !a.solved).length;
-  const overGoalSolvedAttempts = attempts.filter(
-    (a) => a.solved && a.durationSeconds > goalSecs
-  ).length;
-  const withinGoalSolvedAttempts = attempts.filter(
-    (a) => a.solved && a.durationSeconds <= goalSecs
-  ).length;
+  const slowSolves = attempts.filter(
+    (a) => a.solved && a.durationSeconds > goalSecondsFor(a, settings)
+  );
+  const overGoalSolvedAttempts = slowSolves.length;
+  const withinGoalSolvedAttempts =
+    attempts.length - unsolvedAttempts - overGoalSolvedAttempts;
+  /** e.g. "2 Easy over 10m, 1 Medium over 25m" */
+  const slowByDifficulty = DIFFICULTIES.map((d) => ({
+    d,
+    n: slowSolves.filter((a) => a.difficulty === d).length,
+  }))
+    .filter(({ n }) => n > 0)
+    .map(({ d, n }) => `${n} ${d} over ${goalMinsFor(d, settings)}m`)
+    .join(", ");
 
   const critical = topicNeeds.filter((t) => t.urgency === "critical");
   const needsPractice = topicNeeds.filter((t) => t.urgency === "needs_practice");
@@ -321,25 +337,29 @@ export function buildCoachSummary(
 
   let summary: string;
   if (attempts.length === 0) {
-    summary = `Log your first attempt to let the coach spot weak topics against your ${mediumGoalMins}m target and queue blind questions.`;
+    summary = `Log your first attempt to let the coach spot weak topics against your goal times and queue blind questions.`;
   } else if (critical.length > 0) {
     const topNames = critical
       .slice(0, 3)
       .map((t) => t.topic)
       .join(", ");
-    const overPart =
-      overGoalSolvedAttempts > 0
-        ? ` and ${overGoalSolvedAttempts} solved over your ${mediumGoalMins}m goal`
-        : "";
-    summary = `You definitely need practice on ${topNames} — you have ${unsolvedAttempts} unsolved attempt${unsolvedAttempts === 1 ? "" : "s"}${overPart}. I queued ${recCount} blind question${recCount === 1 ? "" : "s"} below with topics hidden so you can practice cold pattern recognition.`;
+    const reasons = [
+      unsolvedAttempts > 0 &&
+        `${unsolvedAttempts} unsolved attempt${unsolvedAttempts === 1 ? "" : "s"}`,
+      overGoalSolvedAttempts > 0 &&
+        `${overGoalSolvedAttempts} solved too slowly (${slowByDifficulty})`,
+    ]
+      .filter(Boolean)
+      .join(" and ");
+    summary = `You definitely need practice on ${topNames} — you have ${reasons}. I queued ${recCount} blind question${recCount === 1 ? "" : "s"} below with topics hidden so you can practice cold pattern recognition.`;
   } else if (needsPractice.length > 0) {
     const topNames = needsPractice
       .slice(0, 3)
       .map((t) => t.topic)
       .join(", ");
-    summary = `You're solving your problems, but slower than your ${mediumGoalMins}m goal on ${topNames}. I picked ${recCount} blind question${recCount === 1 ? "" : "s"} to help tighten your speed without spoiling the topic.`;
+    summary = `You're solving your problems, but too slowly on ${topNames} (${slowByDifficulty}). I picked ${recCount} blind question${recCount === 1 ? "" : "s"} to help tighten your speed without spoiling the topic.`;
   } else {
-    summary = `Strong run — everything logged so far was solved within your ${mediumGoalMins}m goal! Here ${recCount === 1 ? "is" : "are"} ${recCount} fresh blind pick${recCount === 1 ? "" : "s"} to keep sharp.`;
+    summary = `Strong run — everything logged so far was solved within your goal time! Here ${recCount === 1 ? "is" : "are"} ${recCount} fresh blind pick${recCount === 1 ? "" : "s"} to keep sharp.`;
   }
 
   return {
@@ -362,28 +382,28 @@ export function buildCoachSummary(
 export async function tryOllamaNarration(params: {
   ollamaUrl: string;
   model: string;
-  mediumGoalMins: number;
+  settings: ChartSettings;
   topicNeeds: TopicNeed[];
   counts: CoachReport["counts"];
   recCount: number;
 }): Promise<string | null> {
-  const { ollamaUrl, model, mediumGoalMins, topicNeeds, counts, recCount } = params;
+  const { ollamaUrl, model, settings, topicNeeds, counts, recCount } = params;
   const topWeak = topicNeeds
     .filter((t) => t.urgency !== "solid")
     .slice(0, 6)
     .map(
       (t) =>
-        `- ${t.topic}: ${t.unsolvedCount} unsolved, ${t.overGoalCount} solved >${mediumGoalMins}m, ${t.withinGoalCount} solved <=${mediumGoalMins}m (avg ${t.avgMins}m)`
+        `- ${t.topic}: ${t.unsolvedCount} unsolved, ${t.overGoalCount} solved over goal, ${t.withinGoalCount} solved within goal (avg ${t.avgMins}m)`
     )
     .join("\n");
 
-  const prompt = `You are a concise LeetCode practice coach. Write 2-3 punchy sentences summarizing which topics need practice based on the user's ${mediumGoalMins}-minute target.
+  const prompt = `You are a concise LeetCode practice coach. Write 2-3 punchy sentences summarizing which topics need practice based on the user's goal times: Easy ${settings.easyGoalMins}m, Medium ${settings.mediumGoalMins}m, Hard ${settings.hardGoalMins}m.
 Rules:
 - Unsolved attempts mean they definitely need practice on those topics.
-- Solved slower than ${mediumGoalMins} minutes means they need speed practice on those topics.
+- Solved over the goal time for its difficulty means they need speed practice on those topics.
 - End by noting you picked ${recCount} blind recommended questions below (do NOT mention any specific problem names or reveal which topic matches which question).
 
-Stats: ${counts.unsolvedAttempts} unsolved, ${counts.overGoalSolvedAttempts} solved over ${mediumGoalMins}m, ${counts.withinGoalSolvedAttempts} solved within ${mediumGoalMins}m.
+Stats: ${counts.unsolvedAttempts} unsolved, ${counts.overGoalSolvedAttempts} solved over goal, ${counts.withinGoalSolvedAttempts} solved within goal.
 Weak topics:
 ${topWeak || "None — all solved within goal!"}`;
 

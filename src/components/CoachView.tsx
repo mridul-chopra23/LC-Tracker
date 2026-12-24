@@ -14,12 +14,12 @@ import {
   Sparkles,
   Timer,
 } from "lucide-react";
-import type { BlindRecommendation, CoachReport, Difficulty } from "@/lib/types";
+import type { BlindRecommendation, ChartSettings, CoachReport, Difficulty } from "@/lib/types";
 import { getLeetCodeUrl } from "@/lib/duration";
 import { DifficultyBadge } from "@/components/DifficultyBadge";
 
 interface CoachViewProps {
-  mediumGoalMins: number;
+  settings: ChartSettings;
   /** e.g. "Gold 2" */
   rankLabel: string;
   refreshToken: number;
@@ -27,7 +27,7 @@ interface CoachViewProps {
 }
 
 export function CoachView({
-  mediumGoalMins,
+  settings,
   rankLabel,
   refreshToken,
   onStartBlindAttempt,
@@ -106,7 +106,7 @@ export function CoachView({
                 <Brain className="h-3 w-3" /> Practice Coach
               </span>
               <span className="inline-flex items-center gap-1 rounded-full bg-[#1d2230] px-2.5 py-0.5 font-mono text-[11px] text-[#aeb5c5]">
-                <Timer className="h-3 w-3 text-[#f2c46d]" /> Goal: {mediumGoalMins}m
+                <Timer className="h-3 w-3 text-[#f2c46d]" /> Goals: Easy {settings.easyGoalMins}m · Medium {settings.mediumGoalMins}m · Hard {settings.hardGoalMins}m
               </span>
               <span className="rounded-full bg-[#1d2230] px-2.5 py-0.5 text-[11px] text-[#9ca3b5]">
                 {report?.engine === "ollama"
@@ -144,11 +144,11 @@ export function CoachView({
             </span>
             <span className="inline-flex items-center gap-1.5 font-mono text-[#f2c46d] tabular-nums">
               <span className="h-2 w-2 rounded-full bg-[#f2c46d]" />
-              {report?.counts.overGoalSolvedAttempts ?? 0} solved &gt;{mediumGoalMins}m
+              {report?.counts.overGoalSolvedAttempts ?? 0} solved over goal
             </span>
             <span className="inline-flex items-center gap-1.5 font-mono text-[#7dd8a3] tabular-nums">
               <span className="h-2 w-2 rounded-full bg-[#7dd8a3]" />
-              {report?.counts.withinGoalSolvedAttempts ?? 0} solved ≤{mediumGoalMins}m
+              {report?.counts.withinGoalSolvedAttempts ?? 0} solved within goal
             </span>
           </div>
 
@@ -324,7 +324,7 @@ export function CoachView({
               Topics Needing Practice
             </h3>
             <p className="text-xs text-[#7d8597]">
-              Unsolved = definitely needs practice · Solved &gt;{mediumGoalMins}m = needs speed practice · Solved ≤{mediumGoalMins}m = on track
+              Unsolved = definitely needs practice · Solved over the goal for its difficulty = needs speed practice · Solved within goal = on track
             </p>
           </div>
           <button
@@ -375,9 +375,9 @@ export function CoachView({
                       </div>
                       <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-[#aeb5c5] tabular-nums">
                         <span>
-                          {t.unsolvedCount} unsolved · {t.overGoalCount} &gt;{mediumGoalMins}m
+                          {t.unsolvedCount} unsolved · {t.overGoalCount} over goal
                         </span>
-                        <span>{t.withinGoalCount} fast</span>
+                        <span>{t.withinGoalCount} within</span>
                       </div>
                     </div>
                   ))}
@@ -414,9 +414,9 @@ export function CoachView({
                       </div>
                       <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-[#aeb5c5] tabular-nums">
                         <span>
-                          {t.unsolvedCount} unsolved · {t.overGoalCount} &gt;{mediumGoalMins}m
+                          {t.unsolvedCount} unsolved · {t.overGoalCount} over goal
                         </span>
-                        <span>{t.withinGoalCount} fast</span>
+                        <span>{t.withinGoalCount} within</span>
                       </div>
                     </div>
                   ))}

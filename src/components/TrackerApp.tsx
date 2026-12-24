@@ -475,7 +475,7 @@ export function TrackerApp({
                       Need a blind practice question?
                     </div>
                     <div className="text-xs text-[#8b93a7]">
-                      Targets topics missed or over {settings.mediumGoalMins}m, topics hidden.
+                      Targets topics you missed or solved over goal time, topics hidden.
                     </div>
                   </div>
                 </div>
@@ -559,7 +559,7 @@ export function TrackerApp({
 
         {activeTab === "coach" && (
           <CoachView
-            mediumGoalMins={settings.mediumGoalMins}
+            settings={settings}
             rankLabel={rank.label}
             refreshToken={coachRefreshToken}
             onStartBlindAttempt={handleStartBlindAttempt}

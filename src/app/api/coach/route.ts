@@ -49,7 +49,7 @@ export async function GET(request: Request) {
       getSettings(user.id),
       listAllProblems(),
     ]);
-    const topicNeeds = analyzeTopicNeeds(attempts, settings.mediumGoalMins);
+    const topicNeeds = analyzeTopicNeeds(attempts, settings);
     const recommendations = pickBlindRecommendations({
       allProblems,
       attempts,
@@ -64,7 +64,7 @@ export async function GET(request: Request) {
 
     const { summary: builtinSummary, counts } = buildCoachSummary(
       topicNeeds,
-      settings.mediumGoalMins,
+      settings,
       attempts,
       recommendations.length
     );
@@ -77,7 +77,7 @@ export async function GET(request: Request) {
       const llmText = await tryOllamaNarration({
         ollamaUrl,
         model: ollamaModel,
-        mediumGoalMins: settings.mediumGoalMins,
+        settings,
         topicNeeds,
         counts,
         recCount: recommendations.length,
@@ -93,7 +93,6 @@ export async function GET(request: Request) {
       summary,
       engine,
       ollamaModel: usedModel,
-      mediumGoalMins: settings.mediumGoalMins,
       generatedAt: new Date().toISOString(),
       counts,
       topics: topicNeeds,
